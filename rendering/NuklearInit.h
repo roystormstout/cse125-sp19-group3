@@ -58,21 +58,24 @@ struct media {
 	struct nk_image assassin_silenced[2];
 	struct nk_image king_silenced[2];
 
-	struct nk_image loading_assassin;
-	struct nk_image loading_king;
-	struct nk_image loading_mage;
-	struct nk_image loading_warrior;
-
 	struct nk_image right_arrow;
 	struct nk_image left_arrow;
 
 };
 
+struct KillNotice {
+	string killer, victim;
+	double expires;
+};
+
 struct guiStatus {
 	int currPrepareLayout;
 	int betAmount;
+	ArcheType betTarget = NONE;
 	int shopCategory;// 0 for skills 1 for bet 2 for cheat
-	deque<pair<string,string>> killUpdates;
+	deque<KillNotice> killUpdates;
+	string deathCause;
+	int respawnSeconds = 0;
 	deque<pair<string, std::chrono::nanoseconds>> killStreakUpdates;
 };
 

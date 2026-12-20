@@ -47,6 +47,14 @@ ServerScene::ServerScene(LeaderBoard* leaderBoard, unordered_map<unsigned int, P
 	this->leaderBoard = leaderBoard;	
 	this->playerMetadatas = playerMetadatas;
 
+	if (isPractice()) {
+		spawn_loc[0] = Point(68, 0, 33);
+		spawn_loc[PRACTICE_TARGET] = Point(82, 0, 33);
+	}
+	if (isArena()) {
+		spawn_loc = {Point(64, 0, 33), Point(82, 0, 15), Point(100, 0, 33), Point(82, 0, 51)};
+	}
+
 	initModelPhysics();
 }
 
@@ -169,6 +177,8 @@ void ServerScene::initModelPhysics() {
 void ServerScene::initEnv() {
 	ifstream json_file("../env_model_locations.json");
 	unsigned int envCounter = 4000000000;
+	float clearance = 0;
+	for (auto type : {MAGE, ASSASSIN, WARRIOR, KING}) clearance = std::max(clearance, model_radius.at(type));
 	json jsonObjs = json::parse(json_file);
 	for (auto & obj : jsonObjs["data"]) {
 		Transform * envobj = new Transform(envCounter++, glm::translate(glm::mat4(1.0f), glm::vec3((float)(obj["translate"][0]), (float)(obj["translate"][1]), (float)(obj["translate"][2]))),
@@ -177,7 +187,18 @@ void ServerScene::initEnv() {
 		envobj->initialRotation = (float)obj["rotate"];
 		envobj->model_ids.insert((int)obj["model_id"]);
 		env_objs.push_back(envobj);
+		const auto model = *envobj->model_ids.begin();
+		navigation.addObstacle(Point(envobj->translation[3]), envobj->collisionSize(model_boundingbox.at(model)),
+			clearance, model == 100); // Fence segments bound the playable map.
 	}
+	navigation.build();
+}
+
+void ServerScene::setSpawnShield(ScenePlayer& player, bool active) {
+	player.isInvincible = active;
+	player.playerRoot->isInvincible = active;
+	// Cover the spawn clip and leave a short window to move into cover.
+	protectedUntil[player.player_id] = active ? time + 1.8 : 0.0;
 }
 
 void ServerScene::addPlayer(unsigned int playerId, ArcheType modelType) {
@@ -208,8 +229,11 @@ void ServerScene::addPlayer(unsigned int playerId, ArcheType modelType) {
 	player.playerRoot->translation = glm::translate(glm::mat4(1.0f), spawn_loc[playerId]);
 	player.currentPos = spawn_loc[playerId];
 	player.setDestination(spawn_loc[playerId]);
+	player.playerRoot->update();
+	if (isArena()) setSpawnShield(player, true);
 	//playerMap.insert(std::pair<unsigned int, Player *>(playerId, player));
 	scenePlayers.insert({ playerId, player });
+	if (isArena()) rivals[playerId].thinkAt = time + 1.0 + playerId * 0.2;
 }
 
 
@@ -218,10 +242,17 @@ void ServerScene::addPlayer(unsigned int playerId, ArcheType modelType) {
 */
 void ServerScene::resetScene()
 {
+	botSilenceUntil = 0;
+	practiceShot.warning = false;
+	nextShotTime = time + 3.0;
 	// iterate over all clients reseting corresponding values
 	for (auto& element : scenePlayers)
 	{
 		auto& player = element.second;
+		if (isArena()) {
+			rivals[player.player_id] = Rival{};
+			rivals[player.player_id].thinkAt = time + 1.0 + player.player_id * 0.2;
+		}
 
 		// reset position
 		player.currentPos = spawn_loc[player.player_id];
@@ -265,7 +296,11 @@ void ServerScene::resetScene()
 
 		// clear remaining data
 		player.movementMode = idle;
-		player.animationMode = -1;
+		player.aimUntil = 0;
+		player.animationMode = spawn;
+		player.playerRoot->update();
+		player.lastKiller = -1;
+		player.lastSkill = -1;
 		player.isEvading = false;
 		serverSceneGraphMap[node_id]->isEvading = false;
 
@@ -283,28 +318,409 @@ void ServerScene::resetScene()
 		player.speed = player.default_speed; 
 		
 		// Invinciblity
-		player.isInvincible = false;
-		serverSceneGraphMap[node_id]->isInvincible = false;
+		setSpawnShield(player, isArena());
 	}
 
 	warriorIsCharging = false;
 
 }
 
-void ServerScene::update()
+void ServerScene::updatePracticeTarget(int roundNumber)
+{
+	auto& target = scenePlayers.at(PRACTICE_TARGET);
+	auto& human = scenePlayers.at(0);
+	auto& alive = playerMetadatas->at(PRACTICE_TARGET)->alive;
+	if (!alive) {
+		if (time < targetRespawnTime) return;
+		alive = true;
+		target.animationMode = spawn;
+		nextShotTime = time + 2.0;
+	}
+
+	// Teach leading and dodging separately before combining them.
+	const bool strafe = roundNumber == 2 || roundNumber >= 4;
+	if (strafe && !practiceShot.warning && glm::distance(target.currentPos, target.destination) < 0.6f) {
+		const auto center = spawn_loc[PRACTICE_TARGET];
+		target.speed = roundNumber == TOTAL_ROUNDS ? 0.15f : 0.09f;
+		const float offset = target.currentPos.z >= center.z ? -6.0f : 6.0f;
+		handlePlayerMovement(PRACTICE_TARGET, center + Point(0, 0, offset));
+	}
+	if (roundNumber < 3) return;
+
+	const auto delta = human.currentPos - target.currentPos;
+	if (!playerMetadatas->at(0)->alive || human.isInvincible || human.playerRoot->isInvisible || target.isSilenced) {
+		practiceShot.warning = false;
+		nextShotTime = time + 1.5;
+		return;
+	}
+	if (time < nextShotTime) return;
+	if (!practiceShot.warning) {
+		if (glm::length(delta) < 0.1f || glm::length(delta) > 25.0f) return;
+		// Lock aim at the start of the wind-up. Never track a successful dodge.
+		target.setDestination(target.currentPos);
+		target.face(delta);
+		practiceShot.destination = target.currentPos + glm::normalize(delta) * 25.0f;
+		practiceShot.warning = true;
+		nextShotTime = time + (roundNumber == TOTAL_ROUNDS ? 0.8 : 1.3);
+	} else {
+		auto shot = skill_map->at(PROJECTILE);
+		shot.speed = 0.4f;
+		createSceneProjectile(PRACTICE_TARGET, practiceShot.destination, target.currentPos, shot, DEFAULT_X, DEFAULT_Z);
+		practiceShot.warning = false;
+		nextShotTime = time + (roundNumber == TOTAL_ROUNDS ? 2.2 : 3.2);
+	}
+}
+
+ArenaTell ServerScene::attackTell(unsigned id) const {
+	const auto& bot = rivals[id];
+	if (bot.attack < 0) return {};
+	return {bot.warningEnd, glm::clamp(float(1 - (bot.fireAt-time)/bot.windup), 0.0f, 1.0f), bot.attack};
+}
+
+float ServerScene::clearShotDistance(Point start, Point direction, float range, float step, bool charge) const {
+	for (float d = step; d <= range; d += step) {
+		const Point sample = start + direction * d;
+		const bool blocked = charge ? !navigation.walkable(sample) :
+			std::any_of(env_objs.begin(), env_objs.end(), [&](const Transform* obstacle) {
+				return obstacle->blocksSphere(sample, model_radius.at(200),
+					model_boundingbox.at(*obstacle->model_ids.begin()));
+			});
+		if (blocked) return d - step;
+	}
+	return range;
+}
+
+void ServerScene::castRivalSkill(unsigned id, int slot, Point aim) {
+	auto& bot = rivals[id];
+	auto& base = scenePlayers.at(id).availableSkills.at(slot);
+	const auto skill = Skill::calculateSkillBasedOnLevel(base, base.level);
+	handlePlayerSkill(id, aim, skill.skill_id, skill_map, playerMetadatas->at(id));
+	bot.cooldown[slot] = time + skill.cooldown / 1000.0;
+	const double expires = time + skill.duration / 1000.0;
+	switch (skill.skill_id) {
+	case EVADE: bot.evadeUntil = expires; break;
+	case INVISIBILITY:
+		bot.stealthUntil = expires;
+		bot.thinkAt = time + .75;
+		break;
+	case SPRINT: bot.sprintUntil = expires; break;
+	case SUBJUGATION: botSilenceUntil = expires; break;
+	}
+}
+
+bool ServerScene::avoidThreat(unsigned id) {
+	auto& bot = rivals[id];
+	const auto& actor = scenePlayers.at(id);
+	if (actor.isInvincible || actor.isEvading) return false;
+	float soonest = 0.48f;
+	Point escape(0);
+	for (const auto& shot : skills) {
+		if (shot.ownerId == id) continue;
+		const Point offset = actor.currentPos + Point(0, 3, 0) - shot.currentPos;
+		const float approach = glm::dot(offset, shot.direction);
+		if (shot.speed <= 0) continue;
+		const float eta = (shot.isMeteor ? shot.currentPos.y : approach) / (60.f * shot.speed);
+		if (eta <= 0 || eta >= soonest) continue;
+		if (shot.isMeteor) {
+			if (!shot.covers(actor.currentPos)) continue;
+			const Point away(offset.x, 0, offset.z);
+			escape = glm::length(away) > .1f ? glm::normalize(away) : Point(1,0,0);
+		} else {
+			if (approach + glm::distance(shot.initPos, shot.currentPos) > shot.range) continue;
+			if (glm::length(offset - approach*shot.direction) > model_radius.at(actor.modelType) + model_radius.at(200)) continue;
+			if (clearShotDistance(shot.currentPos - Point(0,3,0), shot.direction, approach, shot.speed, false) + 2 < approach) continue;
+			escape = Point(-shot.direction.z, 0, shot.direction.x);
+			if (glm::dot(escape, offset) < 0) escape = -escape;
+		}
+		soonest = eta;
+	}
+	if (soonest >= .48f) return false;
+	// Save E for unavoidable hits. A sidestep must have room on the actual map.
+	if (soonest > .26f || time < bot.cooldown[0]) {
+		for (float side : {1.f, -1.f}) {
+			const auto dir = escape * side;
+			if (clearShotDistance(actor.currentPos, dir, 6.f, .5f, true) < 6.f) continue;
+			handlePlayerMovement(id, actor.currentPos + dir * 6.f);
+			bot.thinkAt = time + .30;
+			return true;
+		}
+	}
+	if (time < bot.cooldown[0]) return false;
+	castRivalSkill(id, 0, NULL_POINT);
+	return true;
+}
+
+void ServerScene::positionRival(unsigned id, Point target, bool hill, bool protectedTarget) {
+	const auto& bot = rivals[id];
+	auto& actor = scenePlayers.at(id);
+	const auto origin = actor.currentPos;
+	const auto delta = target - origin;
+	const auto forward = glm::length(delta) > .1f ? glm::normalize(delta) : Point(1,0,0);
+	const Point side(-forward.z, 0, forward.x);
+	const bool rushing = actor.modelType == WARRIOR && !actor.isSilenced &&
+		(time >= bot.cooldown[2] || time >= bot.cooldown[3]);
+	const bool ready = time >= bot.cooldown[1] || rushing;
+	float preferred = 13.f;
+	switch (actor.modelType) {
+	case WARRIOR: preferred = rushing ? 5.f : 13.f; break;
+	case KING: preferred = 12.f; break;
+	case MAGE: preferred = 19.f; break;
+	case ASSASSIN: preferred = 15.f; break;
+	default: break;
+	}
+	const float spacing = protectedTarget ? std::max(14.f, preferred) : preferred;
+	const float flank = (int(time / 2.6) + id) % 2 ? 1.f : -1.f;
+	float best = std::numeric_limits<float>::infinity();
+	Point goal = origin;
+	// Compare firing angles rather than following the victim's exact position.
+	for (const auto& move : {Point(0), forward, -forward, side*flank, -side*flank,
+			forward+side*flank, forward-side*flank, -forward+side*flank, -forward-side*flank}) {
+		const bool hold = move == Point(0);
+		const Point candidate = hold ? origin : origin + glm::normalize(move) * 6.f;
+		if (!navigation.walkable(candidate)) continue;
+		const auto offset = target - candidate;
+		const float distance = glm::length(offset);
+		float score = std::abs(distance - spacing);
+		if (hold && !protectedTarget) score += 2.0f;
+		if (!hold && glm::dot(move, actor.nextStep()) < 0) score += 1.5f;
+		if (actor.modelType == KING) score += .6f * std::min(std::abs(offset.x), std::abs(offset.z));
+		if (actor.modelType == ASSASSIN) score -= 2.f * glm::dot(move, side)*flank;
+		if (distance > .1f && distance < 27.f) {
+			const bool cover = clearShotDistance(candidate, offset/distance, distance, 1.f, false) + 1.f < distance;
+			if (cover) score += ready && !protectedTarget ? 6.f : -3.f;
+		}
+		for (const auto& other : scenePlayers) {
+			if (other.first == id || other.first == bot.target || !playerMetadatas->at(other.first)->alive ||
+				other.second.playerRoot->isInvisible) continue;
+			score += std::max(0.f, 9.f-glm::distance(candidate, other.second.currentPos));
+		}
+		if (hill) {
+			const Point inside = glm::clamp(candidate, Point(HILL_LEFT+2,0,HILL_TOP+2), Point(HILL_RIGHT-2,0,HILL_BOTTOM-2));
+			score += 2.f * glm::distance(candidate, inside);
+		}
+		if (score < best) { best = score; goal = candidate; }
+	}
+	if (goal != origin) handlePlayerMovement(id, goal);
+	else actor.setDestination(origin);
+}
+
+void ServerScene::updateRival(unsigned id, int roundNumber) {
+	auto& bot = rivals[id];
+	auto& actor = scenePlayers.at(id);
+	auto* stats = playerMetadatas->at(id);
+	// Silence must expire even if the King dies and respawns.
+	if (actor.modelType == KING && botSilenceUntil > 0 && time >= botSilenceUntil) {
+		handlePlayerSkill(id, NULL_POINT, UNSILENCE, skill_map, stats);
+		botSilenceUntil = 0;
+	}
+	if (!stats->alive) {
+		if (time >= bot.respawnAt) {
+			handlePlayerRespawn(id);
+			bot = Rival{};
+			bot.thinkAt = time + 1.0;
+		}
+		return;
+	}
+	if (actor.isEvading && time >= bot.evadeUntil) {
+		handlePlayerSkill(id, NULL_POINT, UNEVADE, skill_map, stats);
+	}
+	if (bot.stealthUntil > 0 && time >= bot.stealthUntil) {
+		handlePlayerSkill(id, NULL_POINT, VISIBILITY, skill_map, stats);
+		bot.stealthUntil = 0;
+	}
+	if (bot.sprintUntil > 0 && time >= bot.sprintUntil) {
+		handlePlayerSkill(id, NULL_POINT, UNSPRINT, skill_map, stats);
+		bot.sprintUntil = 0;
+	}
+	if (time < bot.thinkAt || actor.warriorIsChargingServer) return;
+
+	// Commit to the spot, not the victim. Moving, stealth and cover can beat the shot.
+	if (bot.attack >= 0) {
+		if (time < bot.fireAt) return;
+		const int slot = bot.attack;
+		bot.attack = -1;
+		if ((slot == 1 || !actor.isSilenced) && playerMetadatas->at(bot.target)->alive &&
+			!scenePlayers.at(bot.target).isInvincible)
+			castRivalSkill(id, slot, bot.aim);
+		bot.thinkAt = time + 0.45;
+		return;
+	}
+
+	bot.thinkAt = time + 0.22 + 0.02 * id;
+	if (avoidThreat(id)) return;
+	const bool hill = roundNumber == 3 || roundNumber == 4;
+	int choice = -1;
+	int nearby = 0;
+	int clustered = 0;
+	float best = 1e6f;
+	const auto type = actor.modelType;
+	for (unsigned other = 0; other < ARENA_SIZE; ++other) {
+		const auto& candidate = scenePlayers.at(other);
+		if (other == id || !playerMetadatas->at(other)->alive || candidate.playerRoot->isInvisible) continue;
+		const auto offset = candidate.currentPos - actor.currentPos;
+		const float distance = glm::length(offset);
+		if (!candidate.isInvincible && !candidate.isEvading && distance <= 25.f) ++nearby;
+		if (!candidate.isInvincible && !candidate.isEvading && distance <= 14.f) ++clustered;
+		float score = distance - (other == bot.target ? 4.f : 0.f)
+			- 1.5f * std::min(leaderBoard->killStreaks[other], 4);
+		if (candidate.isInvincible) score += 40;
+		if (candidate.isEvading) score += 8;
+		if (type == KING && std::min(std::abs(offset.x), std::abs(offset.z)) < 2.f) score -= 5;
+		if (type == ASSASSIN && candidate.movementMode == idle) score -= 3;
+		if (type == MAGE && candidate.movementMode == idle) score -= 4;
+		if (type == WARRIOR && distance < 10.f) score -= 5;
+		if (type != MAGE && distance > 1.f && distance < 28.f &&
+			clearShotDistance(actor.currentPos, offset/distance, distance, 1.f, false) + 1.f < distance) score += 7;
+		if (score < best) {
+			best = score;
+			choice = other;
+		}
+	}
+	if (choice < 0) {
+		bot.target = -1;
+		actor.setDestination(actor.currentPos);
+		return;
+	}
+	const auto& victim = scenePlayers.at(choice);
+	const auto destination = victim.currentPos;
+	const auto delta = destination - actor.currentPos;
+	const float distance = glm::length(delta);
+	// Estimate a small lead from observed motion, never the target's next input.
+	Point lead(0);
+	if (choice == bot.target && time > bot.observedAt && time - bot.observedAt < .6) {
+		const auto velocity = (destination - bot.lastSeen) / float(time - bot.observedAt);
+		const float speed = glm::length(velocity);
+		if (speed > .1f) lead = velocity * std::min(.32f, 4.f / speed);
+	}
+	bot.target = choice;
+	bot.lastSeen = destination;
+	bot.observedAt = time;
+	if (actor.isInvincible || victim.isInvincible || victim.isEvading || distance < .1f) {
+		positionRival(id, destination, hill, true);
+		return;
+	}
+
+	auto ready = [&](int slot) { return time >= bot.cooldown[slot] && (slot < 2 || !actor.isSilenced); };
+	auto commit = [&](int slot, Point aim) {
+		if (!ready(slot)) return false;
+		auto& base = actor.availableSkills[slot];
+		const auto skill = Skill::calculateSkillBasedOnLevel(base, base.level);
+		const bool charge = skill.skill_id == CHARGE;
+		const bool straight = slot == 1 || charge;
+		const auto offset = aim - actor.currentPos;
+		const float length = glm::length(offset);
+		if (length < .1f) return false;
+		const Point direction = offset / length;
+		float reach = skill.range;
+		if (straight || skill.skill_id == ROYAL_CROSS) {
+			reach = clearShotDistance(actor.currentPos, direction, reach, charge ? 1.f : skill.speed, charge);
+		}
+		if (length > reach + model_radius.at(victim.modelType)) return false;
+		if (actor.playerRoot->isInvisible) {
+			handlePlayerSkill(id, NULL_POINT, VISIBILITY, skill_map, stats);
+			bot.stealthUntil = 0;
+		}
+		actor.setDestination(actor.currentPos);
+		actor.face(direction);
+		bot.aim = aim;
+		bot.warningEnd = actor.currentPos + direction * reach;
+		bot.attack = slot;
+		bot.windup = slot == 2 ? 0.46 : 0.55;
+		bot.fireAt = time + bot.windup;
+		return true;
+	};
+
+	switch (type) {
+	case MAGE:
+		if ((distance < 11 || clustered >= 2) && commit(2, destination)) return;
+		if (distance < 28 && commit(3, destination + lead)) return;
+		break;
+	case ASSASSIN:
+		if (!actor.playerRoot->isInvisible && ready(2) && (distance < 10 || (!ready(1) && nearby > 1))) {
+			castRivalSkill(id, 2, NULL_POINT);
+			positionRival(id, destination, hill, true);
+			return;
+		}
+		if (ready(3) && (distance > 21 || distance < 10)) {
+			castRivalSkill(id, 3, NULL_POINT);
+			positionRival(id, destination, hill, false);
+			return;
+		}
+		break;
+	case WARRIOR:
+		if (distance < 7 && commit(2, destination)) return;
+		if (distance >= 5 && commit(3, destination + lead*.5f)) return;
+		break;
+	case KING: {
+		const auto predicted = delta + lead;
+		const bool horizontal = std::abs(predicted.z) < std::abs(predicted.x);
+		const auto axis = horizontal ? Point(predicted.x,0,0) : Point(0,0,predicted.z);
+		if (glm::length(predicted-axis) < 2.3f && commit(2, actor.currentPos+axis)) return;
+		// Break up a close brawl, or interrupt a Warrior closing the gap.
+		const bool pressured = clustered >= 2 || (victim.modelType == WARRIOR && distance < 9);
+		if (botSilenceUntil == 0 && pressured && commit(3, destination)) return;
+		break;
+	}
+	default: break;
+	}
+	if (distance < 24 && commit(1, destination + lead)) return;
+	positionRival(id, destination, hill, false);
+}
+
+bool ServerScene::meteorLanding(Point& center) const {
+	// A match has at most one Mage. Keep its warning continuous from wind-up to impact.
+	if (isArena()) {
+		for (unsigned id = firstRival(); id < ARENA_SIZE; ++id) {
+			if (rivals[id].attack == 3 && scenePlayers.at(id).modelType == MAGE) {
+				center = rivals[id].aim;
+				return true;
+			}
+		}
+	}
+	for (const auto& shot : skills) {
+		if (shot.isMeteor) {
+			center = Point(shot.currentPos.x, 0, shot.currentPos.z);
+			return true;
+		}
+	}
+	return false;
+}
+
+void ServerScene::update(int roundNumber)
 {
 	time += 1.0 / 60;
+	if (isPractice()) updatePracticeTarget(roundNumber);
+	if (isArena()) {
+		for (auto& entry : scenePlayers) {
+			if (entry.second.isInvincible && time >= protectedUntil[entry.first])
+				setSpawnShield(entry.second, false);
+		}
+		for (unsigned id = firstRival(); id < ARENA_SIZE; ++id) updateRival(id, roundNumber);
+	}
 	auto skillIter = skills.begin();
 	while (skillIter != skills.end()) {
 		auto & skill = *skillIter;
-		bool skillCollidedEnv = false;
-		for (auto& envObj : env_objs) {
-			glm::vec3 forwardVector = (skill.direction*skill.speed) - Point(0,3,0);
-			if (skill.node->isCollided(forwardVector, model_radius, serverSceneGraphMap, envObj, model_boundingbox, true)) {
-				skillCollidedEnv = true;
+		bool remove = skill.outOfRange();
+		if (skill.isMeteor) {
+			// Resolve the entire disk once, even when an upgraded meteor crosses the ground in one tick.
+			remove = skill.landsThisTick();
+			if (remove) {
+				soundsToPlay.push_back(FIRE_CONE_AOE_AUDIO);
+				for (auto& entry : scenePlayers) {
+					auto& victim = entry.second;
+					if (entry.first != skill.ownerId && playerMetadatas->at(entry.first)->alive &&
+						!victim.isEvading && !victim.isInvincible && skill.covers(victim.currentPos)) {
+						handlePlayerDeath(victim, skill.ownerId, skill.skillId);
+					}
+				}
 			}
+		} else {
+			const Point step = skill.direction * skill.speed - Point(0, 3, 0);
+			remove = remove || std::any_of(env_objs.begin(), env_objs.end(), [&](Transform* obstacle) {
+				return skill.node->isCollided(step, model_radius, serverSceneGraphMap, obstacle, model_boundingbox, true);
+			});
 		}
-		if (skill.outOfRange() || skillCollidedEnv) {
+		if (remove) {
 			serverSceneGraphMap.erase(skill.node->node_id);
 			skillRoot->removeChild(skill.node->node_id);
 			delete(skill.node);
@@ -330,7 +746,7 @@ void ServerScene::update()
 			checkAndHandlePlayerCollision(player_id);	
 		}
 
-		element.second.update();		
+		element.second.update(time);
 	}
 
 	// flip charging status when range is reach
@@ -353,11 +769,13 @@ void ServerScene::update()
 
 	Update each players killstreak/losestreak, assign gold, update leaderboard.
 */
-void ServerScene::handlePlayerDeath(ScenePlayer& dead_player, unsigned int killer_id)
+void ServerScene::handlePlayerDeath(ScenePlayer& dead_player, unsigned int killer_id, int skillId)
 {
 	//logger()->debug("Player {} killed player {}", killer_id, dead_player.player_id);
 	// set animation mode on dead player
 	dead_player.animationMode = die;
+	dead_player.lastKiller = killer_id;
+	dead_player.lastSkill = skillId;
 
 	// get dead_players metadata 
 	unsigned int dead_player_id = dead_player.player_id;
@@ -369,26 +787,37 @@ void ServerScene::handlePlayerDeath(ScenePlayer& dead_player, unsigned int kille
 
 	// set dead_players status to dead, reset killstreak & increment losestreak
 	player_data->alive = false;
+	dead_player.setDestination(dead_player.currentPos);
+	if (isArena()) {
+		rivals[dead_player_id].attack = -1;
+		rivals[dead_player_id].respawnAt = time + 3.0;
+		logger()->info("FFA: {} defeated {}", playerMetadatas->at(killer_id)->username, player_data->username);
+	}
+	if (isPractice() && dead_player_id == PRACTICE_TARGET) {
+		targetRespawnTime = time + 2.0;
+		practiceShot.warning = false;
+	}
 	player_data->currKillStreak  = 0;
 	player_data->currLoseStreak += 1;
 	leaderBoard->resetKillStreak(dead_player_id);	// reset kill streak
 	leaderBoard->incDeath(dead_player_id);			// inc death count
 
 	// award extra gold for large lose streak
-	if (player_data->currLoseStreak > GOLD_MULTIPLIER) player_data->gold += LOSESTREAK_BONUS;
+	if (!isPractice() && player_data->currLoseStreak > GOLD_MULTIPLIER) player_data->gold += LOSESTREAK_BONUS;
 
 	// get killers metadata  
 	s_it = playerMetadatas->find(killer_id);
 	PlayerMetadata* killer_data = s_it->second;
 
 	// award killer gold, increment killstreak & reset losestreak 
-	killer_data->gold			+= GOLD;
+	// A cleared drill pays the same whether the player stays or advances.
+	if (!isPractice() || leaderBoard->currentKills[killer_id] < PRACTICE_GOAL) killer_data->gold += GOLD;
 	killer_data->currKillStreak += 1;
 	killer_data->currLoseStreak  = 0;
 
 	// award bonus gold for kilstreak 
 	int killstreak_bonus = killer_data->currKillStreak / GOLD_MULTIPLIER;	
-	killer_data->gold	+= (GOLD * killstreak_bonus);
+	if (!isPractice()) killer_data->gold += GOLD * killstreak_bonus;
 
 	// add killstreak data to list to be serialized to clients
 	// killer_id : current killstreak
@@ -405,7 +834,7 @@ void ServerScene::handlePlayerDeath(ScenePlayer& dead_player, unsigned int kille
 	if ( dead_player_ks >= 3)
 	{
 		int shutdown_bonus = GOLD * (dead_player_ks / GOLD_MULTIPLIER);
-		killer_data->gold += shutdown_bonus;
+		if (!isPractice()) killer_data->gold += shutdown_bonus;
 
 		// add data to list to be serialized to clients
 		// killer id: dead_player id
@@ -418,6 +847,8 @@ void ServerScene::handlePlayerDeath(ScenePlayer& dead_player, unsigned int kille
 	leaderBoard->awardKillRound(killer_id);
 	leaderBoard->awardKillGlobal(killer_id);
 	leaderBoard->incKillStreak(killer_id);
+	if (isArena() && killer_id >= firstRival() && skillId == CHARGE)
+		rivals[killer_id].cooldown[3] = time;
 
 	if (warriorIsCharging && dead_player.modelType == WARRIOR) {
 		warriorIsCharging = false;
@@ -430,6 +861,8 @@ void ServerScene::handlePlayerDeath(ScenePlayer& dead_player, unsigned int kille
 	{
 		int node_id = dead_player.root_id;
 		serverSceneGraphMap[node_id]->enabled = true;
+		serverSceneGraphMap[node_id]->isInvisible = false;
+		dead_player.speed = dead_player.default_speed;
 	}
 
 	// inc total deathst his tick; update kill map with killer & dead player id
@@ -448,38 +881,30 @@ void ServerScene::handlePlayerDeath(ScenePlayer& dead_player, unsigned int kille
 */
 void ServerScene::checkAndHandlePlayerCollision(unsigned int playerId) {
 	ScenePlayer &player = scenePlayers[playerId];
-	glm::vec3 forwardVector = (player.destination - player.currentPos)* player.speed;
-
-	if(glm::length(forwardVector)>1)
-		forwardVector = glm::normalize(player.destination - player.currentPos)* player.speed;
+	const Point forwardVector = player.nextStep();
 
 	// player - projectile hit detection
 	for (auto& skill : skills) {
 		// don't do hit detection against your own bullets or if the player is evading
-		if (skill.ownerId == playerId || player.isEvading || player.isInvincible) {
+		if (skill.isMeteor || skill.ownerId == playerId || player.isEvading || player.isInvincible) {
 			continue;
 		}
 
 		// collision detected --> handle player death
 		else if (player.playerRoot->isCollided(forwardVector + Point(0,3,0), model_radius, serverSceneGraphMap, skill.node, model_boundingbox, false)) {
-			handlePlayerDeath(player, skill.ownerId);
+			handlePlayerDeath(player, skill.ownerId, skill.skillId);
 			return;
 		}
 	}
 
-	// player - env model
-	for (auto& envObj : env_objs) {
-		if (player.playerRoot->isCollided(forwardVector, model_radius, serverSceneGraphMap, envObj, model_boundingbox, true)) {
-			player.setDestination(player.currentPos);
-			if (player.modelType == WARRIOR && player.warriorIsChargingServer) {
-				warriorIsCharging = false;
-				player.warriorIsChargingServer = false;
-				player.speed = 0.3f; // hardcoding bs
-			}
-			break;
+	if (!navigation.walkable(player.currentPos + forwardVector)) {
+		player.setDestination(player.currentPos);
+		if (player.warriorIsChargingServer) {
+			warriorIsCharging = false;
+			player.warriorIsChargingServer = false;
+			player.speed = player.default_speed;
 		}
 	}
-	ScenePlayer warrior;
 
 	// player - player (only for warrior charge skill lul)
 	if (warriorIsCharging && player.modelType == WARRIOR) {
@@ -490,7 +915,7 @@ void ServerScene::checkAndHandlePlayerCollision(unsigned int playerId) {
 			PlayerMetadata* player_data = s_it->second;
 			if (!player_data->alive) continue;
 			if (!otherPlayer.isInvincible && !otherPlayer.isEvading && otherPlayer.playerRoot->isCollided(forwardVector, model_radius, serverSceneGraphMap, player.playerRoot, model_boundingbox, false)) {
-				handlePlayerDeath(otherPlayer, player.player_id);
+				handlePlayerDeath(otherPlayer, player.player_id, CHARGE);
 			}	
 		}
 	}
@@ -500,18 +925,10 @@ void ServerScene::checkAndHandlePlayerCollision(unsigned int playerId) {
 void ServerScene::handlePlayerMovement(unsigned int playerId, glm::vec3 destination)
 {
 	ScenePlayer &player = scenePlayers[playerId];
-	player.setDestination(destination);
-	float dotResult = glm::dot(glm::normalize(destination - player.currentPos), player.currentOri);
-	//logger()->debug("Current position ({},{},{})", player.currentPos.x, player.currentPos.y, player.currentPos.z);
-
-	if (abs(dotResult) < 1.0) {
-		float angle = glm::acos(dotResult);
-		//printf("rotate angle = %f", angle);
-		glm::vec3 axis = glm::cross(player.currentOri, glm::normalize(destination - player.currentPos));
-		if (glm::length(axis) != 0) {
-			player.rotate(angle, axis);
-		}
-	}
+	if (!playerMetadatas->at(playerId)->alive || player.warriorIsChargingServer) return;
+	auto path = navigation.route(player.currentPos, destination);
+	if (path.empty()) logger()->warn("No walkable route from player {}", playerId);
+	player.follow(std::move(path));
 }
 
 
@@ -527,11 +944,19 @@ void ServerScene::createSceneProjectile(unsigned int player_id, Point finalPoint
 	float x=DEFAULT_X, float z=DEFAULT_Z)
 {
 	// modify final point for non default projectile (e.g. Pyroblast)
-	if ( x != DEFAULT_X || z != DEFAULT_Z ) finalPoint = initPoint + Point({x, 0.0f, z});
+	if (x != DEFAULT_X || z != DEFAULT_Z) {
+		finalPoint = initPoint + Point(x, 0.0f, z);
+	} else {
+		auto& shooter = scenePlayers.at(player_id);
+		shooter.animationMode = projectile;
+		shooter.face(finalPoint - initPoint);
+		shooter.aimUntil = time + CAST_RELEASE_SECONDS;
+	}
 	initPoint = initPoint + Point({ 0, 3, 0 });
 	finalPoint = finalPoint + Point({0, 3, 0 });
 	nodeIdCounter++;
 	SceneProjectile proj = SceneProjectile(nodeIdCounter, player_id, initPoint, finalPoint, skillRoot, adjustedSkill.speed, adjustedSkill.range);
+	proj.skillId = adjustedSkill.skill_id;
 	serverSceneGraphMap.insert({ nodeIdCounter, proj.node });
 	skills.push_back(proj);
 }
@@ -686,12 +1111,12 @@ void ServerScene::handlePlayerSkill(unsigned int player_id, Point finalPoint,
 	}
 
 	if (skill_id == VULNERABLE) {
-		auto &player = scenePlayers[player_id];
-		player.isInvincible = false;
-		serverSceneGraphMap[player.root_id]->isInvincible = false;
+		if (!isArena()) setSpawnShield(scenePlayers.at(player_id), false);
 		return;
 	}
 
+	// Timed state cleanup above must still run during death and charge.
+	if (!playerMetadata->alive || scenePlayers.at(player_id).warriorIsChargingServer) return;
 	// don't handle class skills if the player is silenced
 	if (scenePlayers[player_id].isSilenced) {
 		if (skill_id != PROJECTILE && skill_id != EVADE && skill_id != ASSASSIN_PROJECTILE) {
@@ -704,7 +1129,11 @@ void ServerScene::handlePlayerSkill(unsigned int player_id, Point finalPoint,
 	Skill cur_skill = s_it->second;
 	Skill adjustedSkill = Skill::calculateSkillBasedOnLevel(cur_skill, level);
 	Point initPoint = scenePlayers[player_id].currentPos;
-	scenePlayers[player_id].destination = initPoint;
+	if ((skill_id == CHARGE || skill_id == PROJECTILE || skill_id == ASSASSIN_PROJECTILE) &&
+		glm::distance(initPoint, finalPoint) < 0.001f) return;
+	if (isArena() && skill_id != EVADE && skill_id != SPRINT && skill_id != INVISIBILITY)
+		setSpawnShield(scenePlayers.at(player_id), false);
+	feedback.casts[player_id] = skill_id;
 	skill_id = (skill_id % 10 == 1) ? 1 : skill_id;		// check if projectile; update skill_id if true
 	switch (skill_id)
 	{
@@ -713,6 +1142,7 @@ void ServerScene::handlePlayerSkill(unsigned int player_id, Point finalPoint,
 			//logger()->debug("{} player is evading!", playerMetadata->username);
 			auto &player = scenePlayers[player_id];
 			player.isEvading = true;
+			player.animationMode = evade;
 			serverSceneGraphMap[player.root_id]->isEvading = true;
 			break;
 		}
@@ -733,14 +1163,18 @@ void ServerScene::handlePlayerSkill(unsigned int player_id, Point finalPoint,
 		{
 			
 			// set animation mode so everyone can see your dragon breath state
-			scenePlayers[player_id].animationMode = skill_2;
+			auto& mage = scenePlayers.at(player_id);
+			mage.animationMode = skill_2;
+			mage.face(finalPoint - initPoint);
+			mage.aimUntil = time + CAST_RELEASE_SECONDS;
 			nodeIdCounter++;
 			auto new_initPoint = finalPoint + glm::vec3({ 0.0f, 30.0f, 0.0f });
 			SceneProjectile dirAOE = SceneProjectile(nodeIdCounter, player_id, new_initPoint, finalPoint, skillRoot, adjustedSkill.speed, adjustedSkill.range);
-			dirAOE.node->scale = glm::scale(glm::mat4(1.0f), Point(1.20f));
+			dirAOE.isMeteor = true;
+			dirAOE.skillId = skill_id;
+			dirAOE.node->scale = glm::scale(glm::mat4(1.0f), Point(0.45f));
 			serverSceneGraphMap.insert({ nodeIdCounter, dirAOE.node });
 			skills.push_back(dirAOE);
-			soundsToPlay.push_back(FIRE_CONE_AOE_AUDIO);
 			break;
 		}
 		case WHIRLWIND:
@@ -781,24 +1215,11 @@ void ServerScene::handlePlayerSkill(unsigned int player_id, Point finalPoint,
 			// grab all players who are in the range of the skill.
 			for (auto& player : scenePlayers) {
 				// you can't silence yourself && players that are evading
-				if (player.second.isEvading || !playerMetadatas->find(player.first)->second->alive) {
+				if (player.second.isEvading || player.second.isInvincible || !playerMetadatas->find(player.first)->second->alive) {
 					continue;
 				}
 
-				// add purple sphere effect above king
-				if (player_id == player.first) {
-					nodeIdCounter++;
-					auto silenceNode = new Transform(nodeIdCounter, glm::translate(glm::mat4(1.0f), player.second.currentPos + Point(0, 1, 30)),
-						glm::rotate(glm::mat4(1.0f), -90.0f / 180.0f * glm::pi<float>(), glm::vec3(1, 0, 0)),
-						glm::scale(glm::mat4(1.0f), Point(adjustedSkill.range * 45.0f)));
-					silenceNode->M = glm::inverse(player.second.playerRoot->M) * (silenceNode->M);
-					//TODO: CHANGE THIS, IT'S HARD CODED
-					silenceNode->model_ids.insert(301);
-
-					player.second.playerRoot->addChild(nodeIdCounter);
-					serverSceneGraphMap.insert({ nodeIdCounter, silenceNode });
-					continue;
-				}
+				if (player_id == player.first || player.second.isSilenced) continue;
 				if (glm::length(king.currentPos - player.second.currentPos) <= adjustedSkill.range) {
 					player.second.isSilenced = true;
 
@@ -838,22 +1259,10 @@ void ServerScene::handlePlayerSkill(unsigned int player_id, Point finalPoint,
 			warriorIsCharging = true;
 			warrior.speed = 1.0f;	//TODO: change to from json
 			auto direction = glm::normalize(finalPoint - initPoint);
-			auto& defaultSkill = warrior.availableSkills[3]; // hardcode bs??>?
-			auto adjustedSkill = Skill::calculateSkillBasedOnLevel(defaultSkill, defaultSkill.level);
 			auto finalLocation = initPoint + (adjustedSkill.range * direction);
 			warrior.setDestination(finalLocation);
-
-			float dotResult = glm::dot(glm::normalize(finalLocation - warrior.currentPos), warrior.currentOri);
-
-			if (abs(dotResult) < 1.0) {
-				float angle = glm::acos(dotResult);
-				//printf("rotate angle = %f", angle);
-				glm::vec3 axis = glm::cross(warrior.currentOri, glm::normalize(finalLocation - warrior.currentPos));
-				if (glm::length(axis) != 0) {
-					warrior.rotate(angle, axis);
-				}
-			}
 			soundsToPlay.push_back(WARRIOR_CHARGE_AUDIO);
+			break;
 		}
 		default:
 		{
@@ -893,14 +1302,35 @@ void ServerScene::handlePlayerRespawn(unsigned int client_id)
       target = temp_loc;
     }
   }
+  if (isPractice()) target = spawn_loc[client_id];
+  if (isArena()) {
+	  float clearance = -1;
+	  for (const auto& spawnPoint : spawn_loc) {
+		  if (!navigation.walkable(spawnPoint)) continue;
+		  float nearest = std::numeric_limits<float>::infinity();
+		  for (const auto& entry : scenePlayers) {
+			  if (entry.first == client_id || !playerMetadatas->at(entry.first)->alive) continue;
+			  nearest = std::min(nearest, glm::distance(spawnPoint, entry.second.currentPos));
+		  }
+		  for (const auto& shot : skills) {
+			  if (shot.ownerId == client_id) continue;
+			  const Point offset = spawnPoint + Point(0, 3, 0) - shot.currentPos;
+			  const float along = glm::clamp(glm::dot(offset, shot.direction), 0.0f, shot.range);
+			  nearest = std::min(nearest, glm::length(offset - along * shot.direction));
+		  }
+		  if (nearest > clearance) {
+			  target = spawnPoint;
+			  clearance = nearest;
+		  }
+	  }
+  }
   player.playerRoot->translation = glm::translate(glm::mat4(1.0f), target);
   player.currentPos = target;
   player.setDestination(target);
   // todo: no animation for spawn?
   player.animationMode = spawn;
 
-  player.isInvincible = true;
-  serverSceneGraphMap[player.root_id]->isInvincible = true;
+  setSpawnShield(player, true);
 
 
 

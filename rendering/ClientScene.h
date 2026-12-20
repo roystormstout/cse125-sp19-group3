@@ -11,7 +11,6 @@
 #include "Transform.h"
 #include "ScenePlayer.h"
 #include "Particle.h"
-#include "Circle.h"
 #include "Audio.h"
 #include "../networking/KillStreak/ClientGame.h"
 #include "../networking/KillStreak/ClientNetwork.hpp"
@@ -69,7 +68,7 @@ public:
 	void mouse_button_callback(GLFWwindow* window, int button, int action, int mods);
 	glm::vec3 viewToWorldCoordTransform(int mouse_x, int mouse_y);
 	int handleInitScenePacket(char * data);
-	void handleServerTickPacket(char* data);
+	void handleServerTickPacket(ServerInputPacket& packet);
 	void setRoot(Transform * newRoot);
 	void updateTimers(nanoseconds timePassed);
 	void renderPreparePhase(GLFWwindow* window);
@@ -84,33 +83,61 @@ public:
 	void updatePlayerGold(int curr_gold);
 	vector<Skill> getPlayerSkills();
 	vector<string> getUsernames();
-	bool checkInAnimation();
 	void resetGUIStatus();
 	vector<int> getInvestmentInfo();
 	void clearInvestmentInfo();
-	void renderSkillInfo(GLFWwindow* window);
+	void renderSkillInfo(GLFWwindow* window, int seconds);
 private:
+	bool keyboardAim = false;
+	bool movementLocked() const;
+	void requestMove(Point destination);
+	bool moveQueued = false;
+	Point queuedDestination{0};
+	Point aimOffset = Point(0);
+	Point aimDestination(GLFWwindow* window);
+	void castAimedSkill(Point destination);
+	Transform* practiceTarget = nullptr;
+	Transform* arenaPlayers[ARENA_SIZE] = {};
+	bool arenaDead[ARENA_SIZE] = {};
+	ArenaTell arenaAttack[ARENA_SIZE];
+	bool steering = false;
+	glm::vec2 steerCursor{0};
+	double steerAt = 0;
+	bool targetDown = false;
+	PracticeShot practiceShot;
+	bool meteorIncoming = false;
+	Point meteorCenter{0};
+	bool waitingForRound = true;
+	bool roundPoseReady = false;
+	CombatFeedback feedback;
+	double moveMarkerUntil = 0;
+	double impactUntil = 0;
+	double silenceCastAt = -1;
+	Point silenceOrigin{0};
+	float silenceRadius = 0;
+	double castTime[ARENA_SIZE] = {};
+	int castSkill[ARENA_SIZE] = {};
+	Point castOrigin[ARENA_SIZE] = {};
+	double hitUntil = 0;
+	Point hitPoint{0};
 	Audio audio;
 	float min_scroll = 20.0f;
 	float max_scroll = 60.0f;
-	const char* window_title = "CSE 125 Group 3";
+	const char* window_title = "Killstreak";
 	Shader * animationShader, * staticShader, * particleShader, * circleShader;
-	Model * floor;
-	Model * KOTHfloor;
-	Model * arrow;
-	Model * cross;
+	GLuint groundVAO = 0;
+	Shader* courtyardShader;
+	GLuint groundMask = 0;
 	Model * circle;
-	Circle * range;
 	ScenePlayer player;
 	Transform * root;
 	LeaderBoard* leaderBoard;
 	list<int>* killstreak_data;
 	int round_number = 1;
-	int killTextDeterminant = 0;
 	std::unordered_map<unsigned int, ModelData> models;
 	std::unordered_set<unsigned int> updated_ids;
 
-	double time = 0.0;
+	double lastAnimationFrame = 0.0;
 
 	ClientGame * game;
 	ClientNetwork * network;
@@ -118,7 +145,7 @@ private:
 	//vector<Skill> personal_skills;
 	vector<nanoseconds> skill_timers;
 	nanoseconds respawn_timer;		// when should client respawn from death
-	nanoseconds animation_timer;
+	nanoseconds attackRecovery{};
 	nanoseconds skillDurationTimer; // used for invisibility, silence
 	nanoseconds evadeDurationTimer; // used for evade
 	nanoseconds sprintDurationTimer; // used for sprint
@@ -150,7 +177,6 @@ public:
 	static void scroll_callback(GLFWwindow* win, double xoffset, double yoffset) { scene->scroll_callback(win, xoffset, yoffset); };
 	static void mouse_button_callback(GLFWwindow* win, int button, int action, int mods) { scene->mouse_button_callback(win, button, action, mods); };
 	static int handleInitScenePacket(char * data) { scene->handleInitScenePacket(data); };
-	static void handleServerTickPacket(char* data) { scene->handleServerTickPacket(data); };
 	static void resetGUIStatus() { scene->resetGUIStatus(); };
 
 	static void resetPreKillPhase() { scene->resetPreKillPhase(); };

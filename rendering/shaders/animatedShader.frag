@@ -3,75 +3,50 @@
 in vec3 fragPosition;
 in vec3 fragNormal;
 in vec2 texCoord;
-
-uniform int UseTex = 0;
-uniform float alpha = 1.0;
-uniform sampler2D Texture;
-
-uniform int isEvading = 0;
-uniform int isInvincible = 0;
-uniform int isCharging = 0;
-uniform int isInvisible = 0;
-
-uniform vec3 ambientColor = vec3(0.21, 0.22, 0.28);
-uniform vec3 lightDirection = normalize(vec3(5, 15, 10));
-uniform vec3 lightColor = vec3(0.63, 0.68, 0.84);
-
-uniform vec4 color = vec4(1);
-
 out vec4 finalColor;
 
-float getLightFactor(float intensity) {
-	float factor = 0.1;
-	if (intensity > 0.8) factor = 1.0;
-	else if (intensity > 0.3) factor = 0.6;
-	else if (intensity > 0.0) factor = 0.3;
-	return factor;
-}
+uniform sampler2D Texture;
+uniform vec3 cameraPosition;
+uniform vec3 classLight;
+uniform bool isEvading;
+uniform bool isInvincible;
+uniform bool isCharging;
+uniform bool isInvisible;
+uniform bool silenced;
+uniform float castGlow;
 
 void main() {
+    vec3 n = normalize(fragNormal);
+    vec3 eye = normalize(cameraPosition - fragPosition);
+    vec3 base = texture(Texture, texCoord).rgb;
+    float sun = dot(n, normalize(vec3(-.35, .85, .45)));
+    float band = .28 + .22*smoothstep(-.06,.02,sun)
+                     + .25*smoothstep(.36,.43,sun)
+                     + .25*smoothstep(.77,.84,sun);
+    vec3 shade = mix(vec3(.35,.40,.60), vec3(1.12,1.08,1.00), band);
+    vec3 lit = base * shade + vec3(.045,.048,.07);
 
-	float intensity = dot(lightDirection, fragNormal);
-	float lightFactor = getLightFactor(intensity);
-	vec3 diffuseColor = lightColor * max(0, intensity);
-	//vec3 corrected = vec3(1, 0, 0);
-	//vec3 gamma = vec3(1/2.2);
-
-	/*if (UseTex == 0) {
-		// Gamma correction
-		vec3 corrected = (ambientColor + diffuseColor) * vec3(color); 
-		finalColor = vec4(lightFactor * corrected, color[3]);
-	}
-	else {
-		if (isCharging == 1) {
-			corrected = (ambientColor + diffuseColor) * (0.5 * vec3(texture(Texture, texCoord)) + 0.5 * vec3(1, 0, 0));
-		} else if (isEvading == 1) {
-			corrected = (ambientColor + diffuseColor) * (vec3(texture(Texture, texCoord)) + vec3(0.8, 0.8, 0.8));
-		} else if (isInvisible == 1) {
-			corrected = (ambientColor + diffuseColor) * (vec3(texture(Texture, texCoord)) + vec3(0.1, 0.1, 0.1));
-		} else if (isInvincible == 1) {
-			corrected = (ambientColor + diffuseColor) * (vec3(0.988, 0.832, 0.2617));
-		} else {
-		    corrected = (ambientColor + diffuseColor) * (vec3(texture(Texture, texCoord)) + vec3(0.1, 0.1, 0.1));
-		}
-		finalColor = vec4(lightFactor * corrected, alpha);
-	}*/
-
-	if (UseTex == 0) {
-		// Gamma correction
-		finalColor = vec4((ambientColor + diffuseColor) * vec3(color), color[3]);
-	}
-	else {
-		if (isCharging == 1) {
-			finalColor = vec4((ambientColor + diffuseColor) * (0.5 * vec3(texture(Texture, texCoord)) + 0.5 * vec3(1, 0, 0)), 1.0);
-		} else if (isEvading == 1) {
-			finalColor = vec4((ambientColor + diffuseColor) * (vec3(texture(Texture, texCoord)) + vec3(0.8, 0.8, 0.8)), 1.0);
-		} else if (isInvisible == 1) {
-			finalColor = vec4((ambientColor + diffuseColor) * (vec3(texture(Texture, texCoord)) + vec3(0.1, 0.1, 0.1)), 0.5);
-		} else if (isInvincible == 1) {
-			finalColor = vec4((ambientColor + diffuseColor) * (vec3(0.988, 0.832, 0.2617)), 1.0);
-		} else {
-		    finalColor = vec4((ambientColor + diffuseColor) * (vec3(texture(Texture, texCoord)) + vec3(0.1, 0.1, 0.1)), 1.0);
-		}
-	}
+    // Thin moonlit edges keep the original costume colors visible even during skills.
+    float grazing = 1.0 - abs(dot(n, eye));
+    float rim = smoothstep(.57,.72,grazing);
+    lit += vec3(.23,.33,.43) * rim * max(0.0, n.y - n.z);
+    lit *= 1.0 - .48*smoothstep(.86,.97,grazing);
+    vec3 edge = classLight;
+    float strength = castGlow;
+    if (isEvading || isInvincible) {
+        edge = isEvading ? vec3(.60,.86,1.0) : vec3(.44,.96,.93);
+        strength = .94;
+    } else if (isCharging) {
+        edge = vec3(.82,.90,1.0);
+        strength = .88;
+    } else if (isInvisible) {
+        edge = vec3(.72,.53,.98);
+        strength = .9;
+    } else if (silenced) {
+        edge = vec3(.95,.50,1.0);
+        strength = .85;
+        lit = mix(lit, vec3(.38,.13,.55), .18);
+    }
+    lit = mix(lit, edge, strength * (.08 + .92*rim));
+    finalColor = vec4(lit, isInvisible ? .48 : 1.0);
 }

@@ -14,6 +14,7 @@
 #include "../rendering/ScenePlayer.h"
 #include "SceneProjectile.h"
 #include "Audio.h"
+#include "ArenaNavigation.h"
 
 // On some systems you need to change this to the absolute path
 #define VERTEX_SHADER_PATH "../shader.vert"
@@ -61,7 +62,11 @@ public:
 
 	void resetScene();
 	void addPlayer(unsigned int playerId, ArcheType modelType);
-	void update();
+	void update(int roundNumber);
+	ArenaTell attackTell(unsigned id) const;
+	bool meteorLanding(Point& center) const;
+	PracticeShot practiceShot;
+	CombatFeedback feedback;
 	void handlePlayerMovement(unsigned int player_id, glm::vec3 destination);
 
 	void createSceneProjectile(unsigned int player_id,
@@ -82,7 +87,7 @@ public:
 		                   unordered_map<unsigned int, Skill> *skill_map,
 		                   PlayerMetadata* playerMetadata);
 
-	void handlePlayerDeath(ScenePlayer &player, unsigned int killer_id);
+	void handlePlayerDeath(ScenePlayer &player, unsigned int killer_id, int skillId);
 	void handlePlayerRespawn(unsigned int client_id);
 
 	void checkAndHandlePlayerCollision(unsigned int playerId);
@@ -97,11 +102,40 @@ public:
 	unordered_map<unsigned int, Skill>* skill_map;
 
 private:
+	ArenaNavigation navigation;
 	Transform * root;
 	Transform * playerRoot;
 	Transform * skillRoot;
 
 	double time = 0.0;
+	double protectedUntil[ARENA_SIZE] = {};
+	double botSilenceUntil = 0;
+	void setSpawnShield(ScenePlayer& player, bool active);
+	double targetRespawnTime = 0.0;
+	double nextShotTime = 0.0;
+	void updatePracticeTarget(int roundNumber);
+	struct Rival {
+		double thinkAt = 0;
+		double fireAt = 0;
+		double windup = 0;
+		Point warningEnd{0};
+		double respawnAt = 0;
+		double evadeUntil = 0;
+		double stealthUntil = 0;
+		double sprintUntil = 0;
+		double cooldown[4] = {};
+		Point aim{0};
+		Point lastSeen{0};
+		double observedAt = 0;
+		int target = -1;
+		int attack = -1;
+	};
+	Rival rivals[ARENA_SIZE];
+	float clearShotDistance(Point start, Point direction, float range, float step, bool charge) const;
+	bool avoidThreat(unsigned id);
+	void positionRival(unsigned id, Point target, bool hill, bool protectedTarget);
+	void castRivalSkill(unsigned id, int slot, Point aim);
+	void updateRival(unsigned id, int roundNumber);
 	unsigned int nodeIdCounter = 0;
 };
 

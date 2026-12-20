@@ -11,13 +11,15 @@ public:
 	vector<glm::vec3> vertices;
 	vector<unsigned int> indices;
 	glm::mat4 localMtx = glm::mat4(1.0f);
-	unsigned int VAO, VBO, EBO;
-	float radius = 10.0f;
+	unsigned int VAO = 0, VBO = 0, EBO = 0;
+	float radius = 0.0f;
 
 	/*  Functions   */
 	// constructor, expects a filepath to a 3D model.
-	Circle() { 
-		createCircle(radius); 
+	~Circle() {
+		glDeleteVertexArrays(1, &VAO);
+		glDeleteBuffers(1, &VBO);
+		glDeleteBuffers(1, &EBO);
 	}
 
 	// draws the model, and thus all its meshes
@@ -27,12 +29,16 @@ public:
 		shader->setMat4("ModelViewProjMtx", viewProjMtx * modelMtx);
 
 		glBindVertexArray(VAO);
-		glDrawElements(GL_TRIANGLES, indices.size(), GL_UNSIGNED_INT, 0);
+		shader->setVec4("color", 1.0f, 0.84f, 0.44f, 0.76f);
+		glDrawArrays(GL_LINES, 1, 100);
+		shader->setVec4("color", 1.0f, 0.0f, 0.0f, 0.2f);
 		glBindVertexArray(0);
 		glActiveTexture(GL_TEXTURE0);
 	}
 
 	void createCircle(float radius) {
+		if (VAO && radius == this->radius) return;
+		this->radius = radius;
 		vertices.resize(0);
 		vertices.push_back(glm::vec3(0));
 		for (unsigned int i = 0; i < 100; i++) {
@@ -53,9 +59,11 @@ public:
 
 	void setup() {
 		// create buffers/arrays
-		glGenVertexArrays(1, &VAO);
-		glGenBuffers(1, &VBO);
-		glGenBuffers(1, &EBO);
+		if (!VAO) {
+			glGenVertexArrays(1, &VAO);
+			glGenBuffers(1, &VBO);
+			glGenBuffers(1, &EBO);
+		}
 
 		// bind vertices array
 		glBindVertexArray(VAO);

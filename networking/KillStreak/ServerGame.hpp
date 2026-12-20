@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 #include <mutex>
+#include <bitset>
+#include <deque>
 
 using namespace std;
 
@@ -21,9 +23,15 @@ typedef struct {
 	// client id
 	unsigned int id;				
 
-	// queue pointer and corresponding lock
-	ClientThreadQueue* q_ptr;
-	mutex* q_lock;
+	ClientThreadQueue packets;
+	mutex queueLock;
+
+	ClientThreadQueue drain() {
+		ClientThreadQueue batch;
+		lock_guard<mutex> lock(queueLock);
+		packets.swap(batch);
+		return batch;
+	}
 
 	// Server network pointer
 	ServerNetwork* network;
@@ -54,21 +62,13 @@ public:
 
 	void launch_client_threads();
 
-	const int NUM_THREADS = 8;
-
-	int end_kill_phase = 0;			// true if any client initiated end_kill_phase
-	int total_end_kill_packets = 0; // number of end_kill_phase packets received from clients 
-	int total_end_prep_packets = 0; // number of end_prep_phase packets received from clients
-	int round_number = 1;			// curent round number
+	int round_number = 1;
 
 protected:
-	PCSTR host;
-	PCSTR port;
-  
 	double tick_rate;
 
-	vector<client_data*> client_data_list;	// list of pointers to all client data (queue, id, lock, etc.)
-	ScheduledEvent scheduledEvent;
+	deque<client_data> client_data_list;
+	bitset<ARENA_SIZE> readyClients;
 
 	LeaderBoard* leaderBoard;
   
@@ -99,7 +99,7 @@ protected:
 	ServerInputPacket createCharSelectPacket(char* data, int size);
 	
 	void calculateRoundInvestment(vector<ArcheType> round_winners);
-	int handleClientInputPacket(ClientInputPacket* packet, int client_id);
+	void handleClientInputPacket(const ClientInputPacket& packet, int client_id);
 	void handleKingOfTheHill();
 
 	friend class ScenePlayer;

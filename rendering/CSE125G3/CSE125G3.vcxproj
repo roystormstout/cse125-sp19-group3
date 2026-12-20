@@ -30,9 +30,11 @@
     <ClInclude Include="..\..\networking\KillStreak\ServerGame.hpp" />
     <ClInclude Include="..\..\networking\KillStreak\ServerNetwork.hpp" />
     <ClInclude Include="..\..\networking\KillStreak\sysexits.h" />
+    <ClInclude Include="..\ArenaNavigation.h" />
     <ClInclude Include="..\Audio.h" />
     <ClInclude Include="..\Camera.h" />
     <ClInclude Include="..\Circle.h" />
+    <ClInclude Include="..\CombatEffects.h" />
     <ClInclude Include="..\ClientScene.h" />
     <ClInclude Include="..\Cube.h" />
     <ClInclude Include="..\GUILayout.h" />
@@ -82,6 +84,8 @@
     <None Include="..\shaders\animatedShader.vert" />
     <None Include="..\shaders\circleshader.frag" />
     <None Include="..\shaders\circleshader.vert" />
+    <None Include="..\shaders\courtyard.frag" />
+    <None Include="..\shaders\courtyard.vert" />
     <None Include="..\shaders\particleShader.frag" />
     <None Include="..\shaders\particleShader.vert" />
     <None Include="..\shaders\toonshader.frag" />
@@ -92,7 +96,7 @@
   <PropertyGroup Label="Globals">
     <ProjectGuid>{EBF1E546-3F93-49DB-BD9A-B629C3C6DCB0}</ProjectGuid>
     <RootNamespace>CSE125G3</RootNamespace>
-    <WindowsTargetPlatformVersion>10.0.16299.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
     <ProjectName>CSE125G3</ProjectName>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -118,7 +122,7 @@
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
     <ConfigurationType>Application</ConfigurationType>
     <UseDebugLibraries>false</UseDebugLibraries>
-    <PlatformToolset>v142</PlatformToolset>
+    <PlatformToolset>$(DefaultPlatformToolset)</PlatformToolset>
     <WholeProgramOptimization>true</WholeProgramOptimization>
     <CharacterSet>MultiByte</CharacterSet>
   </PropertyGroup>
@@ -140,7 +144,17 @@
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
   </ImportGroup>
   <PropertyGroup Label="UserMacros" />
-  <PropertyGroup />
+  <PropertyGroup Condition="'$(Platform)'=='x64'">
+    <AssimpLibraryDir>$(SolutionDir)Assimp\lib</AssimpLibraryDir>
+    <AssimpRuntimeDir>$(AssimpLibraryDir)</AssimpRuntimeDir>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <AssimpSdk>$(SolutionDir)packages\assimp-4.1.0\app</AssimpSdk>
+    <AssimpLibraryDir Condition="Exists('$(AssimpSdk)\lib\x64\assimp-vc140-mt.lib')">$(AssimpSdk)\lib\x64</AssimpLibraryDir>
+    <AssimpRuntimeDir Condition="Exists('$(AssimpSdk)\bin\x64\assimp-vc140-mt.dll')">$(AssimpSdk)\bin\x64</AssimpRuntimeDir>
+    <LocalDebuggerCommandArguments>local</LocalDebuggerCommandArguments>
+    <LocalDebuggerWorkingDirectory>$(ProjectDir)</LocalDebuggerWorkingDirectory>
+  </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
@@ -167,13 +181,6 @@
       <AdditionalDependencies>sfml-audio-d.lib;sfml-system-d.lib;assimp-vc140-mt.lib;glu32.lib;opengl32.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <AdditionalLibraryDirectories>$(SolutionDir)/SFML-2.5.1/lib;$(SolutionDir)/Assimp/lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
     </Link>
-    <PreBuildEvent>
-      <Command>copy "$(SolutionDir)/Assimp/lib/</Command>
-    </PreBuildEvent>
-    <PostBuildEvent>
-      <Command>copy "$(SolutionDir)\Assimp\lib\assimp-vc140-mt.dll" "$(TargetDir)"
-copy "$(SolutionDir)\SFML-2.5.1\bin\*.dll" "$(TargetDir)"</Command>
-    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">
     <ClCompile>
@@ -194,6 +201,8 @@ copy "$(SolutionDir)\SFML-2.5.1\bin\*.dll" "$(TargetDir)"</Command>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
+      <AdditionalIncludeDirectories>$(SolutionDir)SFML-2.5.1\include;$(SolutionDir)Assimp\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>MaxSpeed</Optimization>
       <FunctionLevelLinking>true</FunctionLevelLinking>
@@ -203,9 +212,17 @@ copy "$(SolutionDir)\SFML-2.5.1\bin\*.dll" "$(TargetDir)"</Command>
     <Link>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
-      <AdditionalDependencies>glu32.lib;opengl32.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories>$(SolutionDir)SFML-2.5.1\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>sfml-audio.lib;sfml-system.lib;$(AssimpLibraryDir)\assimp-vc140-mt.lib;glu32.lib;opengl32.lib;kernel32.lib;user32.lib;gdi32.lib;winspool.lib;comdlg32.lib;advapi32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;odbc32.lib;odbccp32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
+  <Target Name="CopyGameLibraries" AfterTargets="Build" Condition="'$(Platform)'=='x64'">
+    <ItemGroup>
+      <GameLibrary Include="$(AssimpRuntimeDir)\assimp-vc140-mt.dll;$(SolutionDir)SFML-2.5.1\bin\*.dll" />
+      <GameLibrary Include="$(SolutionDir)packages\mesa\x64\*.dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(GameLibrary)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="true" />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
     <Import Project="..\packages\nlohmann.json.3.6.1\build\native\nlohmann.json.targets" Condition="Exists('..\packages\nlohmann.json.3.6.1\build\native\nlohmann.json.targets')" />

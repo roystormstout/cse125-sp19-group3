@@ -30,17 +30,13 @@ struct Particle {
 	glm::vec3 pos, speed;
 	unsigned char r, g, b, a; // Color
 	float size;
-	float life; // Remaining life of the particle. if < 0 : dead and unused.
-	float cameradistance;
-
-	bool operator<(Particle& that) {
-		// Sort in reverse order : far particles drawn first.
-		return this->cameradistance > that.cameradistance;
-	}
+	float life = 0;
 };
 
 class Particles {
-
+	static constexpr int MaxParticles = 10;
+	Particle trail[MaxParticles];
+	double lastDraw = 0;
 public:
 	Shader * shader;
 	glm::vec3 translation;

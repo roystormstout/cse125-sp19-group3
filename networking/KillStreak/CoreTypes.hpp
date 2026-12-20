@@ -1,11 +1,33 @@
 #pragma once
 #include <glm/glm.hpp>
 #include <chrono>
+#include <memory>
 #include <queue>
 #include <string>
 
 
-#define GAME_SIZE				4			// total players required to start game
+enum class MatchMode { Network, Arena, Practice, Spectate };
+extern MatchMode matchMode;
+constexpr int ARENA_SIZE = 4;
+constexpr int PRACTICE_TARGET = 1;
+constexpr int PRACTICE_SIZE = 2;
+constexpr int PRACTICE_GOAL = 3;
+struct PracticeShot {
+	bool warning = false;
+	glm::vec3 destination{0.0f};
+};
+struct ArenaTell {
+	glm::vec3 end{0};
+	float progress = 0;
+	int slot = -1;
+};
+inline bool isPractice() { return matchMode == MatchMode::Practice; }
+inline bool spectating() { return matchMode == MatchMode::Spectate; }
+inline bool isArena() { return matchMode == MatchMode::Arena || spectating(); }
+inline unsigned firstRival() { return spectating() ? 0 : 1; }
+inline bool isLocalMatch() { return matchMode != MatchMode::Network; }
+inline int clientCount() { return isLocalMatch() ? 1 : ARENA_SIZE; }
+#define GAME_SIZE (isPractice() ? PRACTICE_SIZE : ARENA_SIZE)
 #define NULL_POINT				Point(0.0,0.0,0.0)
 
 #define SERVER_TICK_PACKET_SIZE 10000
@@ -25,8 +47,12 @@
 
 typedef glm::vec3 Point;
 
+// Measured on the ground from the landing point to the player's feet.
+constexpr float METEOR_RADIUS = 4.0f;
+constexpr float HILL_LEFT = 55, HILL_TOP = 10, HILL_RIGHT = 110, HILL_BOTTOM = 50;
+
 typedef enum {INIT_CONN, CHAR_SELECT, MOVEMENT, SKILL, RESPAWN,
-				END_KILL_PHASE, END_PREP_PHASE, START_GAME_INFO } InputType;
+				END_KILL_PHASE, END_PREP_PHASE, START_GAME_INFO, STOP_MOVING } InputType;
 
 typedef enum { WELCOME, INIT_SCENE, UPDATE_SCENE_GRAPH, 
 				CHAR_SELECT_PHASE, START_PREP_PHASE, START_KILL_PHASE, 
@@ -35,30 +61,26 @@ typedef enum { WELCOME, INIT_SCENE, UPDATE_SCENE_GRAPH,
 typedef enum { HUMAN, MAGE, ASSASSIN, WARRIOR, KING, NONE } ArcheType;
 
 enum AnimationType { idle, run, evade, projectile, skill_1, skill_2, die, spawn };
+constexpr float CAST_RELEASE_SECONDS = 0.12f;
+
+struct CombatFeedback {
+	Point goal{0};
+	unsigned moveSequence = 0;
+	int killer = -1;
+	int skill = -1;
+	int casts[ARENA_SIZE] = {-1, -1, -1, -1};
+};
 
 /*
 	Packet sent from the client to the server when client 
 	selects username and character in lobby.
 */
+constexpr int USERNAME_BYTES = 16;
 typedef struct {
 	InputType inputType;
-	std::string username;
+	char username[USERNAME_BYTES];
 	ArcheType type;
 } ClientSelectionPacket;
-
-
-/*
-	Packet sent from the client to the server when client wants to 
-	tell the server their prep phase is over... start kill phase!!!
-
-	NOTE: COULDN'T USE THIS... server queue is of type ClientInputPacket...
-typedef struct {
-	InputType inputType;
-	int size;
-	char data[END_PHASE_PACKET_SIZE]; 
-} ClientStartKillPhasePacket;
-
-*/
 
 /*
 	Packet sent from the client to the server.
@@ -88,22 +110,6 @@ typedef std::chrono::nanoseconds nanoseconds;
 typedef std::chrono::duration<double> dsec;
 
 // queue for each client threads packets (server)
-typedef std::queue<ClientInputPacket*> ClientThreadQueue;	
+using ClientThreadQueue = std::queue<ClientInputPacket>;
 // queue for clients incoming packets from server (client)
-typedef std::queue<ServerInputPacket*> ServerInputQueue;    
-
-/* Server scheduling queue event */
-typedef enum {END_KILLPHASE, END_PREPAREPHASE} EventType;
-
-typedef struct ScheduledEvent {
-	EventType eventType;
-	int ticksLeft; // assume that all ticks are constant amount
-	ScheduledEvent(EventType et, int tl) {
-		eventType = et;
-		ticksLeft = tl;
-	};
-	ScheduledEvent() {
-		eventType = END_KILLPHASE;
-		ticksLeft = 10000000000;
-	}
-} ScheduledEvent;
+using ServerInputQueue = std::queue<std::unique_ptr<ServerInputPacket>>;

@@ -12,19 +12,10 @@ Camera::Camera() {
 
 ////////////////////////////////////////////////////////////////////////////////
 
-void Camera::Update() {
-	// Compute camera world matrix
-	glm::mat4 world(1);
-	world[3][2]=Distance;
-	world=glm::eulerAngleY(glm::radians(-Azimuth)) * glm::eulerAngleX(glm::radians(-Incline)) * world;
-
-	// Compute view matrix (inverse of world matrix)
-	//glm::mat4 view = glm::inverse(world);
-	if (glm::length(destination - cam_look_at) > 0.2f) {
-		speed = glm::distance(destination, cam_look_at) *0.89f;
-		cam_look_at = cam_look_at + speed * direction;
-		cam_pos = cam_pos + speed * direction;
-	}
+void Camera::Update(float elapsed) {
+	const auto step = (destination - cam_look_at) * (1.0f - expf(-24.0f * elapsed));
+	cam_look_at += step;
+	cam_pos += step;
 
 	glm::mat4 view = glm::lookAt(cam_pos, cam_look_at, cam_up);
 
@@ -37,12 +28,13 @@ void Camera::Update() {
 
 
 void Camera::setDestination(glm::vec3 dest) {
-	if (glm::length(dest - cam_look_at) > 0.2f) {
-		destination = dest;
-		float dist = glm::distance(destination, cam_look_at);
-		speed = dist;
-		direction = glm::normalize(destination - cam_look_at);
-	}
+	destination = dest;
+}
+
+void Camera::snapTo(glm::vec3 dest) {
+	cam_pos += dest - cam_look_at;
+	destination = cam_look_at = dest;
+	Update();
 }
 ////////////////////////////////////////////////////////////////////////////////
 
@@ -60,8 +52,6 @@ void Camera::Reset() {
 	cam_pos = glm::vec3(0.0f, 60.0f, 40.0f);
 	cam_look_at = glm::vec3(0.0f, 0.0f, 0.0f);
 	destination = glm::vec3(0.0f, 0.0f, 0.0f);
-	direction = glm::vec3(0.0f, 0.0f, 0.0f);
-	speed = 0.0f;
 	cam_up = glm::vec3(0.0f, 1.0f, 0.0f);
 }
 

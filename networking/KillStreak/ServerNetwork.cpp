@@ -1,7 +1,7 @@
 #include "ServerNetwork.hpp"
 #include "Logger.hpp"
 
-ServerNetwork::ServerNetwork(PCSTR host, PCSTR port) : serverPort(port)
+ServerNetwork::ServerNetwork(PCSTR host, PCSTR port)
 {
 	auto log = logger();
 	// create WSADATA object
@@ -30,7 +30,7 @@ ServerNetwork::ServerNetwork(PCSTR host, PCSTR port) : serverPort(port)
 	hints.ai_flags = AI_PASSIVE;
 
 	// Resolve the server address and port
-	iResult = getaddrinfo(host, serverPort, &hints, &result);
+	iResult = getaddrinfo(host, port, &hints, &result);
 
 	if (iResult != 0) {
 		log->error("getaddrinfo failed with error: {}", iResult);
@@ -126,18 +126,18 @@ bool ServerNetwork::acceptNewClient(unsigned int & id)
 		sessions.insert(pair<unsigned int, SOCKET>(id, clientSocket));
 
 		// get clients initial request to join game
-		ClientInputPacket* packet = receivePacket(id);
-		if (!packet)		// error? 
-		{
-			closeClientSocket(clientSocket);
+		ClientInputPacket packet;
+		if (!receivePacket(id, packet)) {
+			sessions.erase(id);
 			return false;
 		}
 
 		// ensure client request is for initialization 
-		if (packet->inputType != INIT_CONN)
+		if (packet.inputType != INIT_CONN)
 		{
 			log->info("MT: Client <{}>'s first request was not to initialize, closing connection.", id);
-			closeClientSocket(clientSocket);
+			closeClientSocket(id);
+			sessions.erase(id);
 			return false;
 		}
 
@@ -177,47 +177,14 @@ bool ServerNetwork::closeClientSocket(unsigned int id)
 }
 
 
-/*
-	Calls the receiveData function to receive a packet sized amount of data 
-	from the client. On success will deserialize the data and return the packet. 
-
-	-- Return deserialized packet from client, 0 on error
-*/
-ClientSelectionPacket* ServerNetwork::receiveSelectionPacket(unsigned int client_id)
+bool ServerNetwork::receiveSelectionPacket(unsigned int client_id, ClientSelectionPacket& packet)
 {
-
-	// allocate buffer & receive data from client
-	char *temp_buff = (char*)malloc(sizeof(ClientSelectionPacket));
-	int bytes_read = receiveData(client_id, temp_buff, sizeof(ClientSelectionPacket));
-
-	// client closed conection/error?
-	if (!bytes_read || bytes_read == SOCKET_ERROR) return 0;
-
-	// deserialize data into memory, point packet to it
-	ClientSelectionPacket* packet = reinterpret_cast<ClientSelectionPacket*>(temp_buff);
-	return packet;
+	return receiveData(client_id, reinterpret_cast<char*>(&packet), sizeof(packet)) == sizeof(packet);
 }
 
-
-/*
-	Calls the receiveData function to receive a packet sized amount of data 
-	from the client. On success will deserialize the data and return the packet. 
-
-	-- Return deserialized packet from client, 0 on error
-*/
-ClientInputPacket* ServerNetwork::receivePacket(unsigned int client_id)
+bool ServerNetwork::receivePacket(unsigned int client_id, ClientInputPacket& packet)
 {
-
-	// allocate buffer & receive data from client
-	char *temp_buff = (char*)malloc(sizeof(ClientInputPacket));
-	int bytes_read = receiveData(client_id, temp_buff, sizeof(ClientInputPacket));
-
-	// client closed conection/error?
-	if (!bytes_read || bytes_read == SOCKET_ERROR) return 0;
-
-	// deserialize data into memory, point packet to it
-	ClientInputPacket* packet = deserializeCP(temp_buff);
-	return packet;
+	return receiveData(client_id, reinterpret_cast<char*>(&packet), sizeof(packet)) == sizeof(packet);
 }
 
 
@@ -268,70 +235,34 @@ int ServerNetwork::receiveData(unsigned int client_id, char * recvbuf, size_t pa
 
 
 // send data to all clients
-void ServerNetwork::broadcastSend(ServerInputPacket packet)
+void ServerNetwork::broadcastSend(const ServerInputPacket& packet)
 {
-	auto log = logger();
-	SOCKET currentSocket;
-	int iSendResult;
-
-	char serialized[sizeof(ServerInputPacket)];
-	memcpy(serialized, &packet, sizeof(ServerInputPacket));
-
-	for (auto const& x : sessions)
-	{
-		currentSocket = x.second;
-		int toSend = sizeof(ServerInputPacket);
-		char* serializedPtr = serialized;
-		while (toSend > 0) {
-			int sentLength = send(currentSocket, serializedPtr, sizeof(ServerInputPacket), 0);
-			toSend -= sentLength;
-			serializedPtr += sentLength;
-		}
-	}
+	for (const auto& session : sessions) sendToClient(session.first, packet);
 }
 
 
 /*
 	Serialize data and send to one client.
 */
-int ServerNetwork::sendToClient(unsigned int client_id, ServerInputPacket packet)
+int ServerNetwork::sendToClient(unsigned int client_id, const ServerInputPacket& packet)
 {
-	auto log = logger();
-
-	if (sessions.find(client_id) != sessions.end())		// find client 
-	{
-		SOCKET currentSocket = sessions[client_id];		// get client socket
-		char serialized[sizeof(ServerInputPacket)];
-		memcpy(serialized, &packet, sizeof(ServerInputPacket));
-		char* serializedPtr = serialized;
-		int toSend = sizeof(ServerInputPacket);
-		while (toSend > 0) {
-			int sentLength = send(currentSocket, serializedPtr, sizeof(ServerInputPacket), 0);
-			toSend -= sentLength;
-			serializedPtr += sentLength;
-		}
-
-		return sizeof(ServerInputPacket);
+	const auto session = sessions.find(client_id);
+	if (session == sessions.end()) {
+		logger()->error("No socket for client {}", client_id);
+		return 0;
 	}
-
-	log->error("Receive error: Client mapping not found -> ID: {}", client_id);
-	return 0;
-}
-
-
-/*
-	Deserialize data sent from client back into a ClientInputPacket struct.
-	-- Return reconstructed ClientInputPacket
-*/
-ClientInputPacket* ServerNetwork::deserializeCP(char* temp_buff)
-{
-	return reinterpret_cast<ClientInputPacket*>(temp_buff);
+	const int sent = NetworkServices::sendMessage(session->second, reinterpret_cast<const char*>(&packet), sizeof(packet));
+	if (sent == SOCKET_ERROR) {
+		logger()->error("Send to client {} failed: {}", client_id, WSAGetLastError());
+		return 0;
+	}
+	return sent;
 }
 
 
 ServerInputPacket createServerPacket(ServerPacketType type, int size, char* data)
 {
-	ServerInputPacket packet;
+	ServerInputPacket packet{};
 	packet.packetType = type;
 	packet.size = size;
 	memcpy(packet.data, data, size);

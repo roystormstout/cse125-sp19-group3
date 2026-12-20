@@ -24,6 +24,6 @@ public:
 	static unsigned int serializeLeaderBoard(char* leaderBuffPtr, LeaderBoard* leaderBoard, 
 		unordered_map<unsigned int, PlayerMetadata*>* playerMetadatas);
 	static unsigned int deserializeLeaderBoard(char* lb_data, LeaderBoard* leaderBoard, list<int>* killstreak_data);
-	static Transform * deserializeSceneGraph(char *data, unordered_map<unsigned int, Transform *> &clientSceneGraphMap, GLuint particleTexture, Shader * particleShader);
+	static Transform * deserializeSceneGraph(char *&data, unordered_map<unsigned int, Transform *> &clientSceneGraphMap, GLuint particleTexture, Shader * particleShader);
 };
 

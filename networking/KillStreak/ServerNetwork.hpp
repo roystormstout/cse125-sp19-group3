@@ -20,10 +20,10 @@ public:
 	~ServerNetwork(void);
 
 	// send data to all clients
-	void broadcastSend(ServerInputPacket packet);
+	void broadcastSend(const ServerInputPacket& packet);
 
 	// serialize data & send to one client
-	int sendToClient(unsigned int client_id, ServerInputPacket packet);
+	int sendToClient(unsigned int client_id, const ServerInputPacket& packet);
 
 	// receive incoming data
 	int receiveData(unsigned int client_id, char * recvbuf, size_t packet_size);
@@ -35,13 +35,10 @@ public:
 	bool closeClientSocket(unsigned int id);
 
 	// receive incoming data and deserialize into ClientSelectionPacket
-	ClientSelectionPacket* receiveSelectionPacket(unsigned int client_id);
+	bool receiveSelectionPacket(unsigned int client_id, ClientSelectionPacket& packet);
 
 	// receive incoming data and deserialize into ClientInputPacket
-	ClientInputPacket* receivePacket(unsigned int client_id);
-
-	// deserialize client packet  
-	ClientInputPacket* deserializeCP(char* temp_buff);
+	bool receivePacket(unsigned int client_id, ClientInputPacket& packet);
 
 	ServerInputPacket createCharSelectPacket(char* data, int size);
 
@@ -57,6 +54,4 @@ public:
 	// table to keep track of each client's socket
 	std::map<unsigned int, SOCKET> sessions;
 
-protected:
-	PCSTR serverPort;
 };

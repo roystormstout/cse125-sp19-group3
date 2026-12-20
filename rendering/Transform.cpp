@@ -143,8 +143,8 @@ unsigned int Transform::deserializeAndUpdate(char * data, Shader* particleShader
 		rotation = { M[0] / scaleVec[0], M[1] / scaleVec[1], M[2] / scaleVec[2],{ 0,0,0,1 } };
 		scale = glm::scale(glm::mat4(1.0f), scaleVec);
 	}
-	if (!particle_effect)
-		particle_effect = new Particles( particleTexture, particleShader, { newMat[3][0], newMat[3][1], newMat[3][2] });
+	if (model_ids.count(200) && !particle_effect)
+		particle_effect = std::make_unique<Particles>(particleTexture, particleShader, glm::vec3(newMat[3]));
 	return size;
 }
 
@@ -177,6 +177,12 @@ void Transform::draw( std::unordered_map<unsigned int, ModelData> &models, const
 		}
 		else if (models[model_id].renderMode == TEXTURE) {
 			models[model_id].shader->use();
+			if (!models[model_id].model->isAnimated)
+				models[model_id].shader->setInt("materialId", model_id);
+			else {
+				models[model_id].shader->setVec3("classLight", classLight(static_cast<ArcheType>(model_id)));
+				models[model_id].shader->setBool("silenced", isSilenced);
+			}
 			models[model_id].shader->setInt("isEvading", isEvading ? 1 : 0);
 			models[model_id].shader->setInt("isInvincible", isInvincible ? 1 : 0);
 			models[model_id].shader->setInt("isCharging", isCharging ? 1 : 0);
@@ -242,6 +248,16 @@ bool collisionSphere2Box(glm::vec3 myNextPos, float myRadius, glm::vec3 otherPos
 }
 
 
+glm::vec3 Transform::collisionSize(glm::vec3 modelSize) const {
+	auto size = glm::vec3(glm::vec4(modelSize, 1) * scale);
+	if ((int)initialRotation % 180 != 0) std::swap(size.x, size.z);
+	return size;
+}
+
+bool Transform::blocksSphere(Point center, float radius, Point modelSize) const {
+	return collisionSphere2Box(center, radius, Point(translation[3]), collisionSize(modelSize));
+}
+
 bool Transform::isCollided(glm::vec3 forwardVector, unordered_map<unsigned int,float>& modelRadius, unordered_map<unsigned int, Transform *> &sceneGraphMap, Transform * otherNode, unordered_map<unsigned int, glm::vec3> &modelBoundingBoxes, bool toEnv) {
 	bool result = false;
 	for (unsigned int child_id : otherNode->children_ids) {
@@ -260,19 +276,7 @@ bool Transform::isCollided(glm::vec3 forwardVector, unordered_map<unsigned int,f
 					{ otherNode->translation[3][0], otherNode->translation[3][1], otherNode->translation[3][2] }, otherModelRadius);
 			}
 			else {
-				glm::vec3 otherSize = glm::vec3(glm::vec4(modelBoundingBoxes[other_id],1.0f)*otherNode->scale);
-				if ((int)otherNode->initialRotation % 180 != 0)
-					otherSize = { otherSize.z,otherSize.y,otherSize.x };
-
-				result |= collisionSphere2Box(nextPos, currModelRadius,
-					{ otherNode->translation[3][0], otherNode->translation[3][1], otherNode->translation[3][2] }, otherSize);
-				if(result)
-				{
-					
-					printf("Collision Detected: Collided with model id %d, %f, %f, %f \n", other_id, otherSize.x, otherSize.y, otherSize.z);
-					//printf("Player's next Pos will be: %f, %f, %f \n", nextPos.x, nextPos.y, nextPos.z);
-					//printf("Model at %f,%f,%f \n", otherNode->translation[3][0], otherNode->translation[3][1], otherNode->translation[3][2]);
-				}
+				result |= otherNode->blocksSphere(nextPos, currModelRadius, modelBoundingBoxes.at(other_id));
 			}
 			if (result) {
 				return result;

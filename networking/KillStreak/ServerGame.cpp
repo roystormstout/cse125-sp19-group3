@@ -6,31 +6,21 @@
 #include "CoreTypes.hpp"
 #include "nlohmann\json.hpp"
 #include <fstream>
+#include <atomic>
 
 #include <string>
 #include <process.h>					// threads
 #include <windows.h>					// sleep
 
 #define LOBBY_START_TIME	 500		// wait this long (ms) after all players connect
-#define START_CHAR_SELECTION 1			// start value of char selection phase
-#define END_CHAR_SELECTION   2			// end value of char selection phase
 
 #define KILL_PHASE			 0 
 #define PREP_PHASE			 1
 #define END_GAME_PHASE		 2
 
-// X & Z boundaries for King of the Hill
-#define MIN_X_COORD				55
-#define MAX_X_COORD				110
-
-#define MIN_Z_COORD				10
-#define MAX_Z_COORD				50
-
-
-
-static int game_start			  = 0;	// game ready to begin?
-static int character_select_start = 0;	// character selection ready to begin?
-static int character_select_over  = 0;	// character selection over?
+static std::atomic<bool> game_start{false};
+static std::atomic<bool> character_select_start{false};
+static std::atomic<int> characters_selected{0};
 
 using json = nlohmann::json;
 using namespace std;
@@ -44,8 +34,6 @@ ServerGame::ServerGame(string host, string port, double tick_rate)
 {
 	auto log = logger();
 
-	this->host = host.c_str();
-	this->port = port.c_str();
 	this->tick_rate = tick_rate;
 
 	// initialize maps
@@ -62,8 +50,7 @@ ServerGame::ServerGame(string host, string port, double tick_rate)
 
 	leaderBoard = new LeaderBoard();
 	scene		= new ServerScene(leaderBoard, playerMetadatas, skill_map, archetype_skillset);
-	network		= new ServerNetwork(this->host, this->port);
-	scheduledEvent = ScheduledEvent(END_KILLPHASE, 10000000); // default huge value
+	network		= new ServerNetwork(host.c_str(), port.c_str());
 
 	char_select_lock = new mutex();
 	kingsOfTheHill = vector<int>(GAME_SIZE, 0);
@@ -89,8 +76,14 @@ void character_selection_phase(client_data* client_arg)
 	{
 
 		// block on recv() until get clients character selection
-		ClientSelectionPacket* selection_packet = network->receiveSelectionPacket(client_id);
-		ArcheType character_type = selection_packet->type;
+		ClientSelectionPacket selection{};
+		if (!network->receiveSelectionPacket(client_id, selection) ||
+			selection.inputType != CHAR_SELECT || selection.type < MAGE || selection.type > KING ||
+			selection.username[USERNAME_BYTES - 1] != '\0') {
+			logger()->error("Missing or invalid character selection from client {}", client_id);
+			exit(EXIT_FAILURE);
+		}
+		ArcheType character_type = selection.type;
 
 		// grab character select lock & check if character available
 		client_arg->char_lock->lock();
@@ -131,7 +124,7 @@ void character_selection_phase(client_data* client_arg)
 			client_arg->selected_chars_map_ptr->insert({ character_type, client_id });
 
 			// allocate meta data 
-			std::string username = selection_packet->username;
+			std::string username = selection.username;
 			PlayerMetadata* player = new PlayerMetadata(client_id, username, character_type, 
 				client_arg->skill_map_ptr, client_arg->archetype_skillset_ptr);
 
@@ -177,17 +170,16 @@ void client_session(void *arg)
 	log->info("CT <{}>: Launching new client thread", client_id);
 
 	// block until character selection phase
-	while (character_select_start != START_CHAR_SELECTION);
+	while (!character_select_start) Sleep(1);
 
 	// handle clients character selection
 	character_selection_phase(client_arg);
 
 	// end character selection phase if all characters selected
-	if (client_arg->selected_chars_map_ptr->size() == GAME_SIZE) character_select_over = END_CHAR_SELECTION;
+	++characters_selected;
 
-	// busy wait if game hasn't started yet...
 	if (!game_start) log->info("CT <{}>: Waiting for game to start", client_arg->id);
-	while (!game_start) {};	 
+	while (!game_start) Sleep(1);
 
 
 	// GAME STARTING ****************************************************
@@ -195,35 +187,16 @@ void client_session(void *arg)
 
 	log->info("CT <{}>: Game started -> Receiving from client!", client_arg->id);
 
-	// get client socket; pointer to clients queue & pointer to network
-	ClientThreadQueue *input_queue = client_arg->q_ptr;
-
-	int keep_conn = 1;					// keep connection alive
-	do {
-
-		// get packet from client
-		ClientInputPacket* packet = network->receivePacket(client_id);
-		if (!packet) {
-			keep_conn = 0;
-			break;
-		}
-
-		// acquire queue lock & push packet 
-		client_arg->q_lock->lock();
-		input_queue->push(packet);		
-		client_arg->q_lock->unlock();
-
-	} while (keep_conn);				// connection-closed/error? 
-
-
-	// close socket & free client_data 
-	client_arg->network->closeClientSocket(client_arg->id);
-	free(client_arg);
+	ClientInputPacket packet;
+	while (network->receivePacket(client_id, packet)) {
+		lock_guard<mutex> lock(client_arg->queueLock);
+		client_arg->packets.push(packet);
+	}
 }
 
 
 /*
-	Accept incoming connections up to GAME_SIZE. Launch a new thread 
+	Accept incoming connections for human players. Launch a new thread
 	for each accepted client. Each thread will recv() indefinently add 
 	packets to the main queue.
 */
@@ -231,58 +204,31 @@ void ServerGame::launch_client_threads()
 {
 	auto log = logger();
 
-	// Accept incoming connections until GAME_SIZE met (LOBBY)
 	unsigned int client_id = 0;		
-	while (client_id < GAME_SIZE)
+	while (client_id < clientCount())
 	{
 
-		log->info("MT: Waiting for {} player(s)...", GAME_SIZE - client_id);
+		log->info("MT: Waiting for {} player(s)...", clientCount() - client_id);
 
 		// accpet inc. connection (blocking)
 		bool ret_accept = network->acceptNewClient(client_id);		
 		if (!ret_accept) continue; // failed to make conn?
 
-		// allocate data for new client thread & run thread
-		client_data* client_arg = (client_data *) malloc (sizeof(client_data));
-		ClientThreadQueue* client_q = new ClientThreadQueue();		// queue for client's packets
-		mutex* client_lock = new mutex();							// lock for clients queue
-
-		if (client_arg)
-		{
-			client_arg->id = client_id - 1;				// current clients ID
-			client_arg->q_ptr = client_q;				// pointer to clients packet queue
-			client_arg->network = network;				// pointer to ServerNetwork
-
-			// pointers to servers maps
-			client_arg->skill_map_ptr = skill_map;
-			client_arg->playerMetadatas_ptr = playerMetadatas;
-			client_arg->archetype_skillset_ptr = archetype_skillset;
-			client_arg->selected_chars_map_ptr = selected_characters;
-
-			// pointers to servers locks
-			client_arg->q_lock = client_lock;			
-			client_arg->char_lock = char_select_lock;
-
-			client_data_list.push_back(client_arg);		// add pointer to this clients data
-
-			ServerInputPacket welcome_packet = createWelcomePacket();
-			int bytes_sent = network->sendToClient(client_id - 1, welcome_packet);
-
-			if (!bytes_sent) {	// error? 
-				log->error("CT <{}>: Sending init packet to client failed, closing connection", client_id);
-				network->closeClientSocket(client_id);
-				return;
-			}
-
-			_beginthread(client_session, 0, (void*) client_arg);
-		}
-		else	// error allocating client data; decrement client_id, close socket, deallocate
-		{
-			log->error("MT: Error allocating client metadata");
-			network->closeClientSocket(--client_id);	
-			delete (client_q);
-			delete (client_lock);
-			free(client_arg);
+		// The deque keeps session addresses stable when another player joins.
+		client_data_list.emplace_back();
+		auto& client = client_data_list.back();
+		client.id = client_id - 1;
+		client.network = network;
+		client.skill_map_ptr = skill_map;
+		client.playerMetadatas_ptr = playerMetadatas;
+		client.archetype_skillset_ptr = archetype_skillset;
+		client.selected_chars_map_ptr = selected_characters;
+		client.char_lock = char_select_lock;
+		if (!network->sendToClient(client.id, createWelcomePacket()) ||
+			_beginthread(client_session, 0, &client) == static_cast<uintptr_t>(-1)) {
+			log->error("Could not start client session {}", client.id);
+			network->closeClientSocket(client.id);
+			exit(EXIT_FAILURE);
 		}
 
 	}
@@ -313,9 +259,9 @@ void ServerGame::game_match()
 	network->broadcastSend(char_select_packet);
 
 	// start character selection & wait for it to complete (handled by client threads)
-	character_select_start = START_CHAR_SELECTION;		
+	character_select_start = true;
 	logger()->info("MT: Waiting for character selection phase to end");
-	while (character_select_over != END_CHAR_SELECTION);
+	while (characters_selected < clientCount()) Sleep(1);
 
 	// received all character selections... tell clients to display game info UI
 	log->info("All client character selections received, display game info scene...");
@@ -324,37 +270,51 @@ void ServerGame::game_match()
 
 	// wait until all clients send end game info packet; drop all other packets
 	int curr_client = 0;
-	while(curr_client < GAME_SIZE)
+	while(curr_client < clientCount())
 	{
-		ClientInputPacket* curr_packet = network->receivePacket(curr_client);
-		if (curr_packet->inputType == START_GAME_INFO) curr_client++;
+		ClientInputPacket packet;
+		if (!network->receivePacket(curr_client, packet)) {
+			log->error("Client {} disconnected during game setup", curr_client);
+			exit(EXIT_FAILURE);
+		}
+		if (packet.inputType == START_GAME_INFO) curr_client++;
 	}
 
 	log->info("All clients ended game info phase... initializing game...");
-	for (auto client_data : client_data_list) {
-		unsigned int client_id = client_data->id;
-		unordered_map<unsigned int, PlayerMetadata*>::iterator m_it = playerMetadatas->find(client_id);
-		ArcheType cur_type	  = m_it->second->type;
-		usernames[client_id]  = m_it->second->username;		// set username
-		archetypes[client_id] = cur_type;					// set archetype
-		scene->addPlayer(client_id, cur_type);
+	if (isPractice()) {
+		// Animation state is keyed by class, so the target needs its own model.
+		const auto type = playerMetadatas->at(0)->type == WARRIOR ? MAGE : WARRIOR;
+		(*playerMetadatas)[PRACTICE_TARGET] = new PlayerMetadata(
+			PRACTICE_TARGET, "Target", type, skill_map, archetype_skillset);
+		(*selected_characters)[type] = PRACTICE_TARGET;
+	}
+	if (isArena()) {
+		const char* names[] = {"Ember", "Shade", "Flint", "Crown"};
+		int id = 1;
+		for (auto type : {MAGE, ASSASSIN, WARRIOR, KING}) {
+			if (selected_characters->count(type)) continue;
+			(*playerMetadatas)[id] = new PlayerMetadata(id, names[type-MAGE], type, skill_map, archetype_skillset);
+			(*selected_characters)[type] = id++;
+		}
+	}
+	for (int id = 0; id < GAME_SIZE; ++id) {
+		const auto player = playerMetadatas->at(id);
+		usernames[id] = player->username;
+		archetypes[id] = player->type;
+		scene->addPlayer(id, player->type);
 	}
 
 	// Init players in the scene; send initScene packet to all clients (tells players game is initializing)
-	for (auto client_data : client_data_list) {
-		unsigned int client_id = client_data->id;
-		char buf[1024] = { 0 };
+	for (const auto& client : client_data_list) {
+		unsigned int client_id = client.id;
 		ServerInputPacket initScene_packet = createInitScenePacket(client_id, scene->scenePlayers[client_id].root_id);
 		int bytes_sent = network->sendToClient(client_id, initScene_packet);
 	}
 
 	scene->initEnv();
 
-	// schedule end of kill phase
-	ScheduledEvent initKillPhase(END_KILLPHASE, 60); // play with values in config file
-
 	// Tell all client threads to begin the game!
-	game_start = 1;
+	game_start = true;
 }
 
 
@@ -377,41 +337,23 @@ void ServerGame::launch() {
 
 	double ns = 1000000000.0 / tick_rate;
 	double delta = 0;
-	bool running = true; // not sure if needed;
 	auto lastTime = Clock::now();
 	
 	int current_phase = KILL_PHASE;
 
 	log->info("Server is about to enter game loop!");
 	// GAME LOOP
-	while (running) {
+	while (current_phase != END_GAME_PHASE) {
 		auto now = Clock::now();
 		dsec ds = now - lastTime;
 		nanoseconds duration = chrono::duration_cast<nanoseconds>(ds);
 		delta += (duration.count() / ns);
 		lastTime = now;
 
-		while (delta >= 1) {
-			// put kill phase vs prepare phase here?
+		if (delta < 1) Sleep(1);
+		while (delta >= 1 && current_phase != END_GAME_PHASE) {
 			delta--;
-
-			scheduledEvent.ticksLeft--;
-
-			if (scheduledEvent.ticksLeft <= 0) {
-				current_phase = (current_phase == KILL_PHASE) ? PREP_PHASE : KILL_PHASE;
-			}
-
-			if (current_phase == KILL_PHASE) {
-				current_phase = updateKillPhase();
-			}
-			else if ( current_phase == PREP_PHASE) {
-				current_phase = updatePreparePhase();
-			}else
-			{ 
-				// TODO: Fill me in!!!
-				logger()->debug("GAME OVER!!!");
-				while (1) {};
-			}
+			current_phase = current_phase == KILL_PHASE ? updateKillPhase() : updatePreparePhase();
 		}
 	}
 }
@@ -428,15 +370,15 @@ void ServerGame::handleKingOfTheHill()
 	while (s_it != scene->scenePlayers.end())
 	{
 		int curr_id = s_it->first;
-		ScenePlayer curr_player = s_it->second;
+		const auto& curr_player = s_it->second;
 
 		// get current position 
-		int x_pos = curr_player.currentPos.x;
-		int z_pos = curr_player.currentPos.z;
+		const float x_pos = curr_player.currentPos.x;
+		const float z_pos = curr_player.currentPos.z;
 
 		// player on the hill! --> award points!
-		if (x_pos <= MAX_X_COORD && x_pos >= MIN_X_COORD &&
-			z_pos <= MAX_Z_COORD && z_pos >= MIN_Z_COORD)
+		if (playerMetadatas->at(curr_id)->alive && x_pos <= HILL_RIGHT && x_pos >= HILL_LEFT &&
+			z_pos <= HILL_BOTTOM && z_pos >= HILL_TOP)
 		{
 			kingsOfTheHill[curr_id] += 1;
 		}
@@ -475,128 +417,78 @@ int ServerGame::updateKillPhase() {
 
 	// clear the sounds vector
 	(scene->soundsToPlay).clear();
+	scene->feedback = CombatFeedback{};
 
-	// create temp vectors for each client to dump all incoming packets into
-	vector<vector<ClientInputPacket*>> inputPackets;
-	for (int i = 0; i < GAME_SIZE; i++) {
-		inputPackets.push_back(vector<ClientInputPacket*>());
-	}
-
-	// Drain all packets from all client inputs
-	for (auto client_data : client_data_list) {
-		int i = client_data->id;
-		ClientThreadQueue * q_ptr = client_data->q_ptr;
-
-		// acquire lock; empty entire queue
-		client_data->q_lock->lock();
-		while (!(q_ptr->empty())) {
-			inputPackets[i].push_back(q_ptr->front());
-			q_ptr->pop();
-		}
-		client_data->q_lock->unlock();
-	}
-
-	// POSSIBLE BUG: Possible issue if client sends same END KILL PHASE packet twice (cant happen?)
-	// solution... make map check if already received from same client
-
-	// Process packets from client (movement, attack, etc..)
-	for (int i = 0; i < GAME_SIZE; i++) {
-		for (auto &packet : inputPackets[i]) {
-
-			// end of kill phase not initiated by any clients
-			if (!end_kill_phase)
-			{
-				// handle packet; check if client initiated end kill phase
-				int endKillPacket = handleClientInputPacket(packet, i);
-				if (endKillPacket)
-				{
-					end_kill_phase = 1;				// set end_kill_phase as initiated
-					total_end_kill_packets++;		// inc total end kill phase packets received
-				}
-			}
-			// end kill phase has been initiated
-			else		
-			{
-				// inc. total end kill phase packets if matches type; otherwise drop packet
-				if (packet->inputType == END_KILL_PHASE) total_end_kill_packets++;
-
-			}
-			// all end game phase packets received?
-			if (total_end_kill_packets >= GAME_SIZE)
-			{
-				end_kill_phase = 0;
-				total_end_kill_packets = 0;
-
-				// calculate bets after first round
-				if (round_number > 1)
-				{
-					// get winners of round 
-					vector<ArcheType> round_winners = leaderBoard->getRoundWinner(selected_characters);
-
-					// calculate investment 
-					calculateRoundInvestment(round_winners);
-				}
-
-				// calculate points based on round rankings; move to next round
-				leaderBoard->awardRoundPoints(round_number);
-				round_number++;
-
-				Sleep(3000);		// wait 3 seconds before prep_phase/endgame
-
-				if (round_number <= TOTAL_ROUNDS)
-				{
-					// serialize leaderboard and gold of all players then broadcast to all clients
-					ServerInputPacket start_prep_phase_packet = createStartPrepPhasePacket();
-					network->broadcastSend(start_prep_phase_packet);
-					return PREP_PHASE;
-				}
-				else	// GAME OVER! Send end game phase packet!
-				{
-					ServerInputPacket start_end_phase_packet = createStartEndPhasePacket();
-					network->broadcastSend(start_end_phase_packet);
-					return END_GAME_PHASE;
-				}
-			}
+	// Freeze combat on the first timeout, but count each human client only once.
+	for (auto& client : client_data_list) {
+		auto packets = client.drain();
+		while (!packets.empty()) {
+			const auto& packet = packets.front();
+			if (packet.inputType == END_KILL_PHASE) readyClients.set(client.id);
+			else if (readyClients.none()) handleClientInputPacket(packet, client.id);
+			packets.pop();
 		}
 	}
+	if (readyClients.any()) {
+		if (readyClients.count() < client_data_list.size()) return KILL_PHASE;
+		readyClients.reset();
+		if (!isPractice() && round_number > 1)
+			calculateRoundInvestment(leaderBoard->getRoundWinner(selected_characters));
+		leaderBoard->awardRoundPoints(round_number);
+		if (!isLocalMatch()) Sleep(3000);
+		if (spectating() || round_number == TOTAL_ROUNDS) {
+			network->broadcastSend(createStartEndPhasePacket());
+			return END_GAME_PHASE;
+		}
+		++round_number;
+		network->broadcastSend(createStartPrepPhasePacket());
+		return PREP_PHASE;
+	}
 
-	if (end_kill_phase) return KILL_PHASE;	// don't update; return treu b/c kill phase not over just yet!
-
-	scene->update();	// update scene graph
+	scene->update(round_number);
 
 	// KOTH rounds 3 & 4
-	if ( round_number == 3 || round_number == 4 ) handleKingOfTheHill();
+	if (!isPractice() && (round_number == 3 || round_number == 4)) handleKingOfTheHill();
 
 	// Serialize scene graph & leaderboard -> send packet to clients
 	ServerInputPacket serverTickPacket = createServerTickPacket();
 
 	// send packet to each client; update packet if they died this tick
-	unordered_map<unsigned int, PlayerMetadata*>::iterator p_it = playerMetadatas->begin();
-	while (p_it != playerMetadatas->end())
+	for (const auto& client : client_data_list)
 	{
-		unsigned int client_id = p_it->first;
-		PlayerMetadata* player_meta = p_it->second;
+		unsigned int client_id = client.id;
+		PlayerMetadata* player_meta = playerMetadatas->at(client_id);
 		
 		// make copy of server tick packet
-		ServerInputPacket next_packet; 
-		memcpy(&next_packet, &serverTickPacket, sizeof(serverTickPacket));
+		auto next_packet = serverTickPacket;
 
 		char * temp_data = next_packet.data;
 
 		// set first byte of data to players dead/alive state
-		memcpy(temp_data, &p_it->second->alive, sizeof(bool));
+		memcpy(temp_data, &player_meta->alive, sizeof(bool));
 		temp_data += sizeof(bool);
 
 		// set client gold after first byte
-		memcpy(temp_data, &p_it->second->gold, sizeof(int));
+		memcpy(temp_data, &player_meta->gold, sizeof(int));
 		temp_data += sizeof(int);
 
 		// set first byte of data to silenced
-		memcpy(temp_data, &p_it->second->silenced, sizeof(bool));
+		memcpy(temp_data, &player_meta->silenced, sizeof(bool));
 		temp_data += sizeof(bool);
 
+		auto feedback = scene->feedback;
+		const auto& actor = scene->scenePlayers.at(client_id);
+		feedback.goal = actor.acceptedGoal;
+		feedback.moveSequence = actor.moveSequence;
+		feedback.killer = actor.lastKiller;
+		feedback.skill = actor.lastSkill;
+		if (next_packet.size + sizeof(feedback) <= sizeof(next_packet.data)) {
+			memcpy(next_packet.data + next_packet.size, &feedback, sizeof(feedback));
+			next_packet.size += sizeof(feedback);
+		} else {
+			log->error("Server tick has no space for combat feedback");
+		}
 		network->sendToClient(client_id, next_packet);
-		p_it++;
 	}
 
 	return KILL_PHASE;	// kill phase not over
@@ -608,100 +500,45 @@ int ServerGame::updateKillPhase() {
 */
 int ServerGame::updatePreparePhase() {
 	auto log = logger();
-	//log->info("MT: Game server update prepare phase...");
-
-	// create temp vectors for each client to dump all incoming packets into
-	vector<vector<ClientInputPacket*>> inputPackets;
-	for (int i = 0; i < GAME_SIZE; i++) {
-		inputPackets.push_back(vector<ClientInputPacket*>());
-	}
-
-	// Drain all packets from all client boolinputs
-	for (auto client_data : client_data_list) {
-		int i = client_data->id;
-		ClientThreadQueue * q_ptr = client_data->q_ptr;
-
-		// acquire lock; empty entire queue
-		client_data->q_lock->lock();
-		while (!(q_ptr->empty())) {
-			inputPackets[i].push_back(q_ptr->front());
-			q_ptr->pop();
-		}
-		client_data->q_lock->unlock();
-	}
-
-	// POSSIBLE BUG: Possible issue if client sends same END_PREP_PHASE packet twice (cant happen?)
-	// solution... make map check if already received from same client
-
-	// handle all incoming packets; drop non prep phase packets;
-	for (int client_id = 0; client_id < GAME_SIZE; client_id++) {
-		for (auto& packet : inputPackets[client_id]) {
-
-			// drop non prep phase packets; otherwise deserialize data and inc. total number received
-			if (packet->inputType == END_PREP_PHASE)
-			{
-				total_end_prep_packets++;
-
-				char* data = packet->data;
-
-				// deserialize client gold
-				unordered_map<unsigned int, PlayerMetadata*>::iterator p_it = playerMetadatas->find(client_id);
-				PlayerMetadata* player_meta = p_it->second;
-				memcpy(&player_meta->gold, data, sizeof(int));
-				data += sizeof(int);
-
-				//logger()->debug("* * * * * * END PREP PHASE PACKET RECEIVED * * * * * *");
-				//logger()->debug("Client {} remaining gold {}", client_id, player_meta->gold);
-
-				// deserialize number of skills
-				int total_skills = 0;
-				memcpy(&total_skills, data, sizeof(int));
-				data += sizeof(int);
-
-				// deserialize skill levels 
-				for (int skill_num = 0; skill_num < total_skills; skill_num++)
-				{
-					memcpy(&scene->scenePlayers[client_id].availableSkills[skill_num].level, data, sizeof(unsigned int));
-					data += sizeof(unsigned int);
-				}
-
-				// deserialize amount invested 
-				memcpy(&scene->scenePlayers[client_id].amount_invested, data, sizeof(int));
-				data += sizeof(int);
-
-				// deserialize player invested in
-				memcpy(&scene->scenePlayers[client_id].player_invested_in, data, sizeof(ArcheType));
-				data += sizeof(ArcheType);
-
-				// deserialize cheating for each player
-				int cheatingPoints = 0;
-				memcpy(&cheatingPoints, data, sizeof(unsigned int));
-				data += sizeof(unsigned int);
-
-				leaderBoard->currPoints[client_id] += cheatingPoints;
-
+	for (auto& client : client_data_list) {
+		auto packets = client.drain();
+		const auto id = client.id;
+		while (!packets.empty() && !readyClients.test(id)) {
+			const auto packet = packets.front();
+			packets.pop();
+			if (packet.inputType != END_PREP_PHASE) continue;
+			auto& player = scene->scenePlayers.at(id);
+			const auto expectedSize = 3 * sizeof(int) + sizeof(ArcheType) +
+				(player.availableSkills.size() + 1) * sizeof(unsigned int);
+			int skillCount;
+			memcpy(&skillCount, packet.data + sizeof(int), sizeof(skillCount));
+			if (packet.size != expectedSize || skillCount != player.availableSkills.size()) {
+				log->error("Unexpected shop packet for player {}", id);
+				continue;
 			}
-
-			// all clients ended prep phase -> reset values & broadcast start kill phase packet
-			if (total_end_prep_packets >= GAME_SIZE)
-			{
-				//logger()->debug("END PREP PHASE INITIATED BY ALL CLIENTS");
-				total_end_prep_packets = 0;
-
-				// reset all values before next kill phase
-				resetValuesPreKillPhase();
-
-				// serialize data & broadcast to all clients
-				ServerInputPacket start_kill_phase_packet = createStartKillPhasePacket();
-				network->broadcastSend(start_kill_phase_packet);
-				//logger()->debug("BROADCAST START KILL PHASE PACKET");
-
-				return KILL_PHASE;	// dont care about any other packets;  prep phase over start kill!
+			auto& metadata = *playerMetadatas->at(id);
+			memcpy(&metadata.gold, packet.data, sizeof(int));
+			const char* data = packet.data + 2 * sizeof(int);
+			for (auto& skill : player.availableSkills) {
+				memcpy(&skill.level, data, sizeof(skill.level));
+				metadata.skillLevels.at(skill.skill_id) = skill.level;
+				data += sizeof(skill.level);
 			}
+			memcpy(&player.amount_invested, data, sizeof(int));
+			data += sizeof(int);
+			memcpy(&player.player_invested_in, data, sizeof(ArcheType));
+			data += sizeof(ArcheType);
+			unsigned int purchasedPoints;
+			memcpy(&purchasedPoints, data, sizeof(purchasedPoints));
+			leaderBoard->currPoints[id] += purchasedPoints;
+			readyClients.set(id);
 		}
 	}
-
-	return PREP_PHASE;	// prep phase not over
+	if (readyClients.count() < client_data_list.size()) return PREP_PHASE;
+	readyClients.reset();
+	resetValuesPreKillPhase();
+	network->broadcastSend(createStartKillPhasePacket());
+	return KILL_PHASE;
 }
 
 /*
@@ -717,7 +554,7 @@ void ServerGame::calculateRoundInvestment(vector<ArcheType> round_winners)
 	{
 		// get client id & corresponding scene player
 		unsigned int client_id = s_it->first;
-		ScenePlayer curr_player = s_it->second;
+		auto& curr_player = s_it->second;
 
 		// check if player invested in a winner
 		for (int i = 0; i < round_winners.size(); i++)
@@ -790,7 +627,7 @@ void ServerGame::readMetaDataForSkills() {
 ServerInputPacket ServerGame::createInitScenePacket(unsigned int playerId, unsigned int playerRootId) {
 	// init scene packet will have the first scenegraph
 	unsigned int sgSize;
-	char buf[10000] = { 0 };
+	char buf[SERVER_TICK_PACKET_SIZE] = {};
 	char * bufPtr = buf;
 
 	// serialize client id
@@ -800,12 +637,9 @@ ServerInputPacket ServerGame::createInitScenePacket(unsigned int playerId, unsig
 	// serialize all usernames; PlayerMeta.username
 	for (int client_id = 0; client_id < usernames.size(); client_id++)
 	{
-		char truncUsername[16] = { 0 };
-		memcpy(truncUsername, usernames[client_id].c_str(), usernames[client_id].length());
-
-		// serialize sizusername 
-		memcpy(bufPtr, truncUsername, 16);
-		bufPtr += 16;
+		const auto& name = usernames[client_id];
+		memcpy(bufPtr, name.data(), name.size());
+		bufPtr += USERNAME_BYTES;
 	}
 
 	// serialize all archetypes
@@ -821,7 +655,7 @@ ServerInputPacket ServerGame::createInitScenePacket(unsigned int playerId, unsig
 	bufPtr += sizeof(unsigned int);
 	Transform * root = scene->getRoot();
 	sgSize = Serialization::serializeSceneGraph(root, bufPtr, scene->serverSceneGraphMap);
-	return createServerPacket(INIT_SCENE, 10000, buf);
+	return createServerPacket(INIT_SCENE, static_cast<int>(bufPtr - buf + sgSize), buf);
 }
 
 
@@ -831,24 +665,9 @@ ServerInputPacket ServerGame::createInitScenePacket(unsigned int playerId, unsig
 ServerInputPacket ServerGame::createStartKillPhasePacket()
 {
 
-	ServerInputPacket packet;		
-	unsigned int sgSize = 0;
-	char buf[SERVER_TICK_PACKET_SIZE] = { 0 };
-	char* headPtr = buf;
-	char* bufPtr = buf;
-
-	// serealize leaderboard
-	unsigned int leaderBoard_size = 0;
-	leaderBoard_size = Serialization::serializeLeaderBoard(bufPtr, leaderBoard, playerMetadatas);
-	bufPtr += leaderBoard_size;
-	sgSize += leaderBoard_size;
-
-	// TODO: What else do we need to serialzie before next kill phase?
-
+	ServerInputPacket packet{};
 	packet.packetType = START_KILL_PHASE;
-	packet.size = sgSize;
-	memcpy(packet.data, headPtr, sgSize); 
-
+	packet.size = Serialization::serializeLeaderBoard(packet.data, leaderBoard, playerMetadatas);
 	return packet;
 }
 
@@ -858,22 +677,9 @@ ServerInputPacket ServerGame::createStartKillPhasePacket()
 */
 ServerInputPacket ServerGame::createStartEndPhasePacket()
 {
-	ServerInputPacket packet;		
-	unsigned int sgSize = 0;
-	char buf[SERVER_TICK_PACKET_SIZE] = { 0 };
-	char* headPtr = buf;
-	char* bufPtr = buf;
-
-	// serealize leaderboard
-	unsigned int leaderBoard_size = 0;
-	leaderBoard_size = Serialization::serializeLeaderBoard(bufPtr, leaderBoard, playerMetadatas);
-	bufPtr += leaderBoard_size;
-	sgSize += leaderBoard_size;
-
+	ServerInputPacket packet{};
 	packet.packetType = START_END_GAME_PHASE;
-	packet.size = sgSize;
-	memcpy(packet.data, headPtr, sgSize); 
-
+	packet.size = Serialization::serializeLeaderBoard(packet.data, leaderBoard, playerMetadatas);
 	return packet;
 }
 
@@ -884,7 +690,7 @@ ServerInputPacket ServerGame::createStartEndPhasePacket()
 ServerInputPacket ServerGame::createStartPrepPhasePacket()
 {
 	// (leaderboard, gold, points)
-	ServerInputPacket packet;		
+	ServerInputPacket packet{};
 	unsigned int sgSize = 0;
 	char buf[SERVER_TICK_PACKET_SIZE] = { 0 };
 	char* headPtr = buf;
@@ -907,7 +713,21 @@ ServerInputPacket ServerGame::createStartPrepPhasePacket()
 		// get clients gold 
 		unordered_map<unsigned int, PlayerMetadata*>::iterator p_it = playerMetadatas->find(client_id);
 		PlayerMetadata* player_meta = p_it->second;
-		player_meta->gold += BASE_GOLD;
+		player_meta->gold += isPractice() ? 10 : BASE_GOLD;
+		if (isArena() && client_id >= firstRival()) {
+			auto& skills = scene->scenePlayers.at(client_id).availableSkills;
+			// Slots: evade, projectile, W, Q. Prioritize each class's main tactic.
+			static const int priorities[][4] = {
+				{3, 2, 0, 1}, {1, 2, 3, 0}, {3, 2, 0, 1}, {2, 3, 1, 0}
+			};
+			for (int index : priorities[player_meta->type - MAGE]) {
+				auto& skill = skills[index];
+				const auto cost = skill.level == 1 ? 10 : 15;
+				if (skill.level >= 3 || player_meta->gold < cost) continue;
+				player_meta->gold -= cost;
+				player_meta->skillLevels.at(skill.skill_id) = ++skill.level;
+			}
+		}
 		int curr_gold = player_meta->gold;
 		memcpy(bufPtr, &curr_gold, sizeof(int));
 		sgSize += sizeof(int);
@@ -929,7 +749,7 @@ ServerInputPacket ServerGame::createStartPrepPhasePacket()
 	Create packet with serialized scene graph and leaderboard.
 */
 ServerInputPacket ServerGame::createServerTickPacket() {
-	ServerInputPacket packet;		
+	ServerInputPacket packet{};
 	unsigned int sgSize = 0;
 	char buf[SERVER_TICK_PACKET_SIZE] = { 0 };
 
@@ -955,6 +775,19 @@ ServerInputPacket ServerGame::createServerTickPacket() {
 	memcpy(bufPtr, &silenced, sizeof(silenced));
 	sgSize += sizeof(silenced);
 	bufPtr += sizeof(silenced);
+	if (isPractice()) {
+		memcpy(bufPtr, &scene->practiceShot, sizeof(PracticeShot));
+		sgSize += sizeof(PracticeShot);
+		bufPtr += sizeof(PracticeShot);
+	}
+	if (isArena()) {
+		for (unsigned id = firstRival(); id < ARENA_SIZE; ++id) {
+			const auto tell = scene->attackTell(id);
+			memcpy(bufPtr, &tell, sizeof(tell));
+			bufPtr += sizeof(tell);
+			sgSize += sizeof(tell);
+		}
+	}
 
 	// serialize variable number of global sounds to play
 	int numSounds = (scene->soundsToPlay).size();
@@ -989,6 +822,17 @@ ServerInputPacket ServerGame::createServerTickPacket() {
 	sceneGraph_size += Serialization::serializeSceneGraph(scene->getRoot(), bufPtr, scene->serverSceneGraphMap);
 	sgSize += sceneGraph_size;
 
+	// Optional tail keeps the existing scene and packet layout intact.
+	Point landing;
+	if (scene->meteorLanding(landing)) {
+		if (sgSize + sizeof(landing) > sizeof(buf)) {
+			logger()->error("Server tick has no space for the Meteor indicator");
+		} else {
+			memcpy(buf + sgSize, &landing, sizeof(landing));
+			sgSize += sizeof(landing);
+		}
+	}
+
 	// copy all serialized data into packet.data 1 byte offset for boolean (died_this_tick)
 	packet.packetType = UPDATE_SCENE_GRAPH;
 	packet.size = sgSize;
@@ -1000,7 +844,7 @@ ServerInputPacket ServerGame::createServerTickPacket() {
 
 ServerInputPacket ServerGame::createServerPacket(ServerPacketType type, int size, char* data)
 {
-	ServerInputPacket packet;
+	ServerInputPacket packet{};
 	packet.packetType = type;
 	packet.size = size;
 	memcpy(packet.data, data, size);
@@ -1026,36 +870,24 @@ ServerInputPacket ServerGame::createCharSelectPacket(char* data, int size)
 	return createServerPacket(CHAR_SELECT_PHASE, size, data);
 }
 
-/*
-	Process client input (movement, attack, etc..). 
-	Delegates to function corresponding to packet-type. 
-	-- Return 1 when END_KILL_PHASE packet received from clients, 0 for all other packets.
-*/
-int ServerGame::handleClientInputPacket(ClientInputPacket* packet, int client_id) {
-
-	unordered_map<unsigned int, PlayerMetadata*>::iterator m_it = playerMetadatas->find(client_id);
-	PlayerMetadata* player_metadata = m_it->second;
-
-	switch (packet->inputType) {
+void ServerGame::handleClientInputPacket(const ClientInputPacket& packet, int client_id) {
+	switch (packet.inputType) {
 	case MOVEMENT:
-		scene->handlePlayerMovement(client_id, packet->finalLocation);
+		scene->handlePlayerMovement(client_id, packet.finalLocation);
 		break;
+	case STOP_MOVING: {
+		auto& actor = scene->scenePlayers.at(client_id);
+		if (!actor.warriorIsChargingServer) actor.setDestination(actor.currentPos);
+		break;
+	}
 	case SKILL:
-		scene->handlePlayerSkill(client_id, 
-			                     packet->finalLocation, 
-			                     packet->skill_id,
-			                     skill_map,
-			                     player_metadata);
+		scene->handlePlayerSkill(client_id, packet.finalLocation, packet.skill_id,
+			skill_map, playerMetadatas->at(client_id));
 		break;
 	case RESPAWN:
 		scene->handlePlayerRespawn(client_id);
 		break;
-	case END_KILL_PHASE:
-		free(packet);
-		return 1;
 	default:
 		break;
 	}
-	free(packet);
-	return 0;
 }

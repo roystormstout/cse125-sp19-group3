@@ -44,6 +44,15 @@ public:
 		void update();
 		bool outOfRange();
 
+		bool isMeteor = false;
+		int skillId = 1;
+		bool landsThisTick() const { return isMeteor && currentPos.y <= speed; }
+		bool covers(const Point& position) const {
+			const float dx = currentPos.x - position.x;
+			const float dz = currentPos.z - position.z;
+			return dx * dx + dz * dz <= METEOR_RADIUS * METEOR_RADIUS;
+		}
+
 		unsigned int ownerId;
 		Point initPos;
 		Point currentPos;

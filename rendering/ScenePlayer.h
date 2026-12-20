@@ -22,12 +22,12 @@ public:
 	ScenePlayer(unsigned int playerId, unsigned int playerRootId, ArcheType modelType, Transform * playerRoot, ServerScene * serverScene);
 	~ScenePlayer() {};
 
-	void move();
-	void rotate(float angle, glm::vec3 axis);
+	void move(double now);
+	void face(Point direction);
 	void setDestination(glm::vec3 newDest);
-	void translate(glm::vec3 forward);
-	void update();
-	void animate(double currTime);
+	void follow(std::vector<Point> path);
+	Point nextStep() const;
+	void update(double now);
 	unsigned int player_id;
 	unsigned int root_id;
 
@@ -38,15 +38,20 @@ public:
 	ServerScene * serverScene = NULL;
 	//Model * model;
 	glm::vec3 destination = glm::vec3(0.0f);
+	std::vector<Point> waypoints;
+	unsigned moveSequence = 0;
+	Point acceptedGoal{0};
+	int lastKiller = -1;
+	int lastSkill = -1;
 	glm::vec3 currentPos = glm::vec3(0.0f);
-	glm::vec3 currentOri = glm::vec3(0.0f, 0.0f, 1.0f);
+	double aimUntil = 0;
 	float speed = 0.3f;
 	float default_speed = 0.3f;
-	ACTION_STATE action_state;
-	bool isPrepProjectile;
-	bool isSilenced;
+	ACTION_STATE action_state = ACTION_MOVEMENT;
+	bool isPrepProjectile = false;
+	bool isSilenced = false;
 	bool isAlive = true;
-	bool isEvading;
+	bool isEvading = false;
 	bool isInvincible = false;
 	bool warriorIsChargingServer = false;
 	int gold = 0;

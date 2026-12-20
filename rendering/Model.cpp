@@ -1,4 +1,6 @@
 #include "Model.h"
+#include <algorithm>
+#include <stdexcept>
 #include "../networking/KillStreak/Logger.hpp"
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -23,92 +25,66 @@ Model::Model(string const &path, string const &texPath, bool animated)
 // draws the model, and thus all its meshes
 void Model::draw(Shader * shader, const glm::mat4 &parentMtx, const glm::mat4 &viewProjMtx)
 {
+	if (isAnimated && (animationMode == spawn ||
+		(curr_mode == spawn && animationTime <= animation_frames[spawn][0]))) return;
 	glm::mat4 modelMtx = parentMtx * localMtx;
 	shader->use();
 	shader->setMat4("ModelMtx", modelMtx);
 	shader->setMat4("ModelViewProjMtx", viewProjMtx * modelMtx);
-	//shader->setInt("UseTex", 1);
+	if (isAnimated) {
+		const float age = (animationTime - animation_frames[curr_mode][0]) / (2 * ticksPerSecond);
+		const float glow = (curr_mode == skill_1 || curr_mode == skill_2) ?
+			glm::clamp(1.0f - age / 0.22f, 0.0f, 1.0f) : 0;
+		shader->setFloat("castGlow", glow);
+	}
 
-	for (unsigned int i = 0; i < boneTransforms.size(); i++) {
-		shader->setMat4(m_BoneInfo[i].BoneLocation, boneTransforms[i]);
+	if (isAnimated) {
+		for (const auto& bone : m_BoneInfo)
+			shader->setMat4(bone.BoneLocation, bone.FinalTransformation);
 	}
 
 	for (unsigned int i = 0; i < meshes.size(); i++)
 		meshes[i].draw(shader, viewProjMtx, textureId);
 }
 
-void Model::BoneTransform(float timeToIncrement)
+float Model::clipSeconds(int mode) const {
+	const auto& clip = animation_frames.at(mode);
+	return (clip[1] - clip[0]) / (2.0f * ticksPerSecond);
+}
+
+void Model::BoneTransform(float elapsedSeconds)
 {
-	// ignore all input if we're still playing an active animation
-	if (isPlayingActiveAnimation) {
-		if (animationMode == spawn) {
-			curr_mode = animationMode;
-			animationTime = animation_frames[curr_mode][0];
-			animationMode = -1;
-		}
-
-		// death can trump all other active animations
-		else if (animationMode == die && curr_mode != die) {
-			curr_mode = animationMode;
-			animationTime = animation_frames[curr_mode][0];
-			animationMode = -1;
-		}
-
-		// done with active animation
-		else if (animationTime + timeToIncrement > animation_frames[curr_mode][1]) {
-			if (curr_mode != die) {
-				isPlayingActiveAnimation = false;
-				curr_mode = movementMode;
-				animationTime = animation_frames[curr_mode][0];
-			}
-		}
-		else {
-			animationTime += timeToIncrement;
-		}
-	}
-	
-	// we have a request to start playing active animation
-	else if (animationMode != -1) {
+	const float step = elapsedSeconds * 2.0f * ticksPerSecond;
+	const bool locked = curr_mode == die || curr_mode == spawn;
+	if (animationMode != -1 && (!locked || animationMode == spawn || animationMode == die)) {
 		curr_mode = animationMode;
 		isPlayingActiveAnimation = true;
 		animationTime = animation_frames[curr_mode][0];
 		animationMode = -1;
+	} else if (!isPlayingActiveAnimation && curr_mode != movementMode) {
+		curr_mode = movementMode;
+		animationTime = animation_frames[curr_mode][0];
+	} else {
+		animationTime += step;
 	}
-
-	// no active animation playing and we don't want to start playing one, so play the movement animation
-
-	// we switched from walk <--> idle
-	else {
-		if (prev_movementMode != movementMode) {
-			prev_movementMode = movementMode;
+	const auto& clip = animation_frames[curr_mode];
+	// Movement starts on the server immediately. Keep just the release pose, not the full follow-through.
+	const bool mobile = curr_mode == skill_1 || curr_mode == skill_2 || curr_mode == evade || curr_mode == projectile;
+	const bool movingAfterRelease = mobile && movementMode == run &&
+		animationTime - clip[0] >= CAST_RELEASE_SECONDS * 2.0f * ticksPerSecond;
+	if (animationTime >= clip[1] || movingAfterRelease) {
+		if (curr_mode == die) {
+			animationTime = clip[1];
+		} else if (isPlayingActiveAnimation) {
+			isPlayingActiveAnimation = false;
 			curr_mode = movementMode;
 			animationTime = animation_frames[curr_mode][0];
-		}
-		else {
-			animationTime += timeToIncrement;
+		} else {
+			animationTime = clip[0] + fmod(animationTime - clip[0], clip[1] - clip[0]);
 		}
 	}
-	float animationDuration = animation_frames[curr_mode][1] - animation_frames[curr_mode][0];
-	animationTime = animation_frames[curr_mode][0] + fmod(animationTime - animation_frames[curr_mode][0], animationDuration);
 
-	/*float TicksPerSecond = scene->mAnimations[0]->mTicksPerSecond != 0 ?
-		scene->mAnimations[0]->mTicksPerSecond : 25.0f;
-	float TimeInTicks = animationTime * TicksPerSecond;
-	float AnimationTimeInTicks = fmod(TimeInTicks, animationDuration * TicksPerSecond);*/
-
-	glm::mat4 Identity = glm::mat4(1.0f);
-	ReadNodeHeirarchy(animationTime, scene->mRootNode, Identity);
-
-	boneTransforms.resize(m_NumBones);
-
-	for (unsigned int i = 0; i < m_NumBones; i++) {
-		boneTransforms[i] = m_BoneInfo[i].FinalTransformation;
-		auto m = boneTransforms[i];
-		/*printf("\n\nbone transform is: %f, %f, %f, %f, \n%f, %f, %f, %f, \n%f, %f, %f, %f, \n%f, %f, %f, %f", m[0][0], m[0][1], m[0][2], m[0][3],
-			m[1][0], m[1][1], m[1][2], m[1][3],
-			m[2][0], m[2][1], m[2][2], m[2][3],
-			m[3][0], m[3][1], m[3][2], m[3][3]);*/
-	}
+	ReadNodeHeirarchy(animationTime, scene->mRootNode, glm::mat4(1.0f));
 }
 
 
@@ -119,16 +95,13 @@ void Model::loadModel(string const &path)
 	// check for errors
 	if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE || !scene->mRootNode) // if is Not Zero
 	{
-		cout << "ERROR::ASSIMP:: " << importer.GetErrorString() << endl;
-		return;
+		throw std::runtime_error("Failed to import " + path + ": " + importer.GetErrorString());
 	}
 	// retrieve the directory path of the filepath
 	directory = path.substr(0, path.find_last_of('/'));
 
 	// store global inverse transform matrix
-	if (scene) {
-		globalInverseTransform = glm::inverse(aiM4x4toGlmMat4(scene->mRootNode->mTransformation));
-	}
+	globalInverseTransform = glm::inverse(aiM4x4toGlmMat4(scene->mRootNode->mTransformation));
 
 	unsigned int numVertices = 0;
 	unsigned int numIndices = 0;
@@ -148,9 +121,6 @@ void Model::loadModel(string const &path)
 		numIndices += meshesData[i].numIndices;
 	}
 
-	// process ASSIMP's root node recursively
-	processNode(scene->mRootNode, scene);
-
 	vector<Vertex> vertices;
 	vector<unsigned int> indices;
 	vector<Texture> textures;
@@ -158,7 +128,9 @@ void Model::loadModel(string const &path)
 	for (unsigned int i = 0; i < scene->mNumMeshes; i++) {
 		processMesh(vertices, indices, textures, i, scene->mMeshes[i], scene);
 	}
-	if(!isAnimated)
+	if (isAnimated)
+		bindAttachments(scene->mRootNode, vertices);
+	else
 		normalize(vertices);
 	/*std::vector<glm::vec3> verticePosVector;
 	for (auto& vertex : vertices) {
@@ -168,26 +140,31 @@ void Model::loadModel(string const &path)
 	bounding_sphere = new Sphere(flat_array, (unsigned)vertices.size(), sizeof(float[3]), 3, NULL, 500, 36, 18, true);*/
 	meshes.push_back(Mesh(vertices, indices, textures));
 
-	for (unsigned int i = 0; i < scene->mNumAnimations; i++) {
-		m_Animations.push_back(scene->mAnimations[i]->mName.data);
-		m_AnimationMapping[scene->mAnimations[i]->mName.data] = i;
-		printf(scene->mAnimations[i]->mName.data);
-		m_ChannelMapping.push_back(map<string, unsigned int>());
-		for (unsigned int j = 0; j < scene->mAnimations[i]->mNumChannels; j++) {
-			m_ChannelMapping[i][scene->mAnimations[i]->mChannels[j]->mNodeName.data] = j;
-		}
+	if (!isAnimated) return;
+	if (!scene->HasAnimations()) throw std::runtime_error("No animation track in " + path);
+	const auto animation = scene->mAnimations[0];
+	for (unsigned i = 0; i < animation->mNumChannels; ++i) {
+		const auto channel = animation->mChannels[i];
+		m_ChannelMapping[channel->mNodeName.C_Str()] = channel;
 	}
 }
 
-// processes a node in a recursive fashion. Processes each individual mesh located at the node and repeats this process on its children nodes (if any).
-void Model::processNode(aiNode *node, const aiScene *scene)
+// Rigid equipment has a parent joint but no skin weights of its own.
+void Model::bindAttachments(const aiNode* node, vector<Vertex>& vertices)
 {
-	// after we've processed all of the meshes (if any) we then recursively process each of the children nodes
-	for (unsigned int i = 0; i < node->mNumChildren; i++)
-	{
-		processNode(node->mChildren[i], scene);
+	for (unsigned i = 0; i < node->mNumMeshes; ++i) {
+		const auto index = node->mMeshes[i];
+		const auto mesh = scene->mMeshes[index];
+		if (mesh->HasBones()) continue;
+		const auto bone = registerBone(node->mName.C_Str(), glm::mat4(1.0f));
+		for (unsigned j = 0; j < mesh->mNumVertices; ++j) {
+			auto& vertex = vertices[meshesData[index].baseVertex + j];
+			vertex.IDs[0] = bone;
+			vertex.Weights[0] = 1.0f;
+		}
 	}
-
+	for (unsigned i = 0; i < node->mNumChildren; ++i)
+		bindAttachments(node->mChildren[i], vertices);
 }
 
 void Model::normalize(vector<Vertex>& vertices) {
@@ -278,7 +255,7 @@ void Model::processMesh(vector<Vertex>& vertices, vector<unsigned int>& indices,
 		aiFace face = mesh->mFaces[i];
 		// retrieve all indices of the face and store them in the indices vector
 		for (unsigned int j = 0; j < face.mNumIndices; j++)
-			indices.push_back(face.mIndices[j]);
+			indices.push_back(meshesData[meshIndex].baseVertex + face.mIndices[j]);
 	}
 
 	/*
@@ -342,27 +319,21 @@ vector<Texture> Model::loadMaterialTextures(aiMaterial *mat, aiTextureType type,
 	return textures;
 }
 
+unsigned Model::registerBone(const string& name, const glm::mat4& offset)
+{
+	const auto result = m_BoneMapping.emplace(name, m_NumBones);
+	if (result.second) {
+		m_BoneInfo.push_back({ offset, glm::mat4(1.0f), "BoneMtx[" + to_string(m_NumBones) + "]", name });
+		++m_NumBones;
+	}
+	return result.first->second;
+}
+
 void Model::LoadBones(unsigned int meshIndex, const aiMesh* mesh, vector<Vertex> &vertices)
 {
 	for (unsigned int i = 0; i < mesh->mNumBones; i++) {
-		unsigned int BoneIndex = 0;
-		string BoneName(mesh->mBones[i]->mName.data);
-
-		if (m_BoneMapping.find(BoneName) == m_BoneMapping.end()) {
-			BoneIndex = m_BoneInfo.size();
-			m_NumBones++;
-			BoneInfo bi;
-			m_BoneInfo.push_back(bi);
-			m_BoneMapping[BoneName] = BoneIndex;
-			m_BoneInfo[BoneIndex].BoneOffset = aiM4x4toGlmMat4(mesh->mBones[i]->mOffsetMatrix);
-			m_BoneInfo[BoneIndex].BoneLocation = "BoneMtx[";
-			m_BoneInfo[BoneIndex].BoneLocation.append(std::to_string(BoneIndex));
-			m_BoneInfo[BoneIndex].BoneLocation.append("]");
-			m_BoneInfo[BoneIndex].BoneName = BoneName;
-		}
-		else {
-			BoneIndex = m_BoneMapping[BoneName];
-		}
+		const auto bone = mesh->mBones[i];
+		const auto BoneIndex = registerBone(bone->mName.C_Str(), aiM4x4toGlmMat4(bone->mOffsetMatrix));
 
 		for (unsigned int j = 0; j < mesh->mBones[i]->mNumWeights; j++) {
 			unsigned int VertexID = meshesData[meshIndex].baseVertex + mesh->mBones[i]->mWeights[j].mVertexId;
@@ -400,13 +371,17 @@ void Model::ReadNodeHeirarchy(float AnimationTime, const aiNode* pNode, const gl
 {
 	string NodeName(pNode->mName.data);
 
-	const aiAnimation* pAnimation = scene->mAnimations[0];
-
 	glm::mat4 NodeTransformation = aiM4x4toGlmMat4(pNode->mTransformation);
 
-	const aiNodeAnim* pNodeAnim = pAnimation->mChannels[m_ChannelMapping[0][NodeName]];
+	// Assimp 4 exports the King's bind offsets as unnamed wrappers around
+	// joints whose animation channels already include those offsets.
+	if (NodeName.empty() && pNode->mNumChildren == 1 &&
+		m_ChannelMapping.count(pNode->mChildren[0]->mName.C_Str()))
+		NodeTransformation = glm::mat4(1.0f);
 
-	if (pNodeAnim) {
+	const auto channel = m_ChannelMapping.find(NodeName);
+	if (channel != m_ChannelMapping.end()) {
+		const auto pNodeAnim = channel->second;
 		// Interpolate scaling and generate scaling transformation matrix
 		aiVector3D Scaling;
 		CalcInterpolatedScaling(Scaling, AnimationTime, pNodeAnim);
@@ -436,6 +411,9 @@ void Model::ReadNodeHeirarchy(float AnimationTime, const aiNode* pNode, const gl
 		unsigned int BoneIndex = m_BoneMapping[NodeName];
 		m_BoneInfo[BoneIndex].FinalTransformation = globalInverseTransform * WorldTransformation *
 			m_BoneInfo[BoneIndex].BoneOffset;
+		if ((NodeName == "crossbow_loaded" && curr_mode == projectile) ||
+			(NodeName == "crossbow_empty" && curr_mode != projectile))
+			m_BoneInfo[BoneIndex].FinalTransformation = glm::scale(WorldTransformation, glm::vec3(0));
 	}
 
 	for (unsigned int i = 0; i < pNode->mNumChildren; i++) {
@@ -443,112 +421,45 @@ void Model::ReadNodeHeirarchy(float AnimationTime, const aiNode* pNode, const gl
 	}
 }
 
-void Model::CalcInterpolatedScaling(aiVector3D& Out, float AnimationTime, const aiNodeAnim* pNodeAnim)
-{
-	// we need at least two values to interpolate...
-	if (pNodeAnim->mNumScalingKeys == 1) {
-		Out = pNodeAnim->mScalingKeys[0].mValue;
+// BoneTransform already loops the selected clip. Track keys have absolute times;
+// adding the first key's time again advances some rigs into the next clip.
+template<class Key, class Value, class Interpolate>
+static void sampleTrack(Value& out, double time, const Key* keys, unsigned count, Interpolate interpolate) {
+	if (!count) throw std::runtime_error("Animation channel has no keys");
+	if (time <= keys[0].mTime) {
+		out = keys[0].mValue;
 		return;
 	}
-
-	AnimationTime = fmod(AnimationTime, ((float)pNodeAnim->mScalingKeys[pNodeAnim->mNumScalingKeys - 1].mTime - (float)pNodeAnim->mScalingKeys[0].mTime))
-		+ (float)pNodeAnim->mScalingKeys[0].mTime;
-
-	unsigned int ScalingIndex = FindScaling(AnimationTime, pNodeAnim);
-	unsigned int NextScalingIndex = (ScalingIndex + 1);
-	assert(NextScalingIndex < pNodeAnim->mNumScalingKeys);
-	float DeltaTime = pNodeAnim->mScalingKeys[NextScalingIndex].mTime - pNodeAnim->mScalingKeys[ScalingIndex].mTime;
-	float Factor = (AnimationTime - (float)pNodeAnim->mScalingKeys[ScalingIndex].mTime) / DeltaTime;
-	assert(Factor >= 0.0f && Factor <= 1.0f);
-	const aiVector3D& StartScalingV = pNodeAnim->mScalingKeys[ScalingIndex].mValue;
-	const aiVector3D& EndScalingV = pNodeAnim->mScalingKeys[NextScalingIndex].mValue;
-	Out = Factor * StartScalingV + (1 - Factor) * EndScalingV;
-	//Out = Out.Normalize();
-}
-
-unsigned int Model::FindScaling(float AnimationTime, const aiNodeAnim* pNodeAnim)
-{
-	assert(pNodeAnim->mNumScalingKeys > 0);
-
-	for (unsigned int i = 0; i < pNodeAnim->mNumScalingKeys - 1; i++) {
-		if (AnimationTime < (float)pNodeAnim->mScalingKeys[i + 1].mTime) {
-			return i;
-		}
-	}
-
-	assert(0);
-}
-
-void Model::CalcInterpolatedRotation(aiQuaternion& Out, float AnimationTime, const aiNodeAnim* pNodeAnim)
-{
-	// we need at least two values to interpolate...
-	if (pNodeAnim->mNumRotationKeys == 1) {
-		Out = pNodeAnim->mRotationKeys[0].mValue;
+	if (time >= keys[count-1].mTime) {
+		out = keys[count-1].mValue;
 		return;
 	}
-
-	AnimationTime = fmod(AnimationTime, ((float)pNodeAnim->mRotationKeys[pNodeAnim->mNumRotationKeys - 1].mTime - (float)pNodeAnim->mRotationKeys[0].mTime))
-		+ (float)pNodeAnim->mRotationKeys[0].mTime;
-
-	unsigned int RotationIndex = FindRotation(AnimationTime, pNodeAnim);
-	unsigned int NextRotationIndex = (RotationIndex + 1);
-	assert(NextRotationIndex < pNodeAnim->mNumRotationKeys);
-	float DeltaTime = pNodeAnim->mRotationKeys[NextRotationIndex].mTime - pNodeAnim->mRotationKeys[RotationIndex].mTime;
-	float Factor = (AnimationTime - (float)pNodeAnim->mRotationKeys[RotationIndex].mTime) / DeltaTime;
-	assert(Factor >= 0.0f && Factor <= 1.0f);
-	const aiQuaternion& StartRotationQ = pNodeAnim->mRotationKeys[RotationIndex].mValue;
-	const aiQuaternion& EndRotationQ = pNodeAnim->mRotationKeys[NextRotationIndex].mValue;
-	aiQuaternion::Interpolate(Out, StartRotationQ, EndRotationQ, Factor);
-	Out = Out.Normalize();
+	const auto* next = std::upper_bound(keys, keys+count, time,
+		[](double t, const Key& key) { return t < key.mTime; });
+	const auto& prev = *(next-1);
+	const float factor = static_cast<float>((time-prev.mTime) / (next->mTime-prev.mTime));
+	out = interpolate(prev.mValue, next->mValue, factor);
 }
 
-unsigned int Model::FindRotation(float AnimationTime, const aiNodeAnim* pNodeAnim)
-{
-	assert(pNodeAnim->mNumRotationKeys > 0);
-
-	for (unsigned int i = 0; i < pNodeAnim->mNumRotationKeys - 1; i++) {
-		if (AnimationTime < (float)pNodeAnim->mRotationKeys[i + 1].mTime) {
-			return i;
-		}
-	}
-
-	assert(0);
+static aiVector3D interpolateVector(const aiVector3D& a, const aiVector3D& b, float factor) {
+	return (1-factor)*a + factor*b;
 }
 
-void Model::CalcInterpolatedPosition(aiVector3D& Out, float AnimationTime, const aiNodeAnim* pNodeAnim)
-{
-	// we need at least two values to interpolate...
-	if (pNodeAnim->mNumPositionKeys == 1) {
-		Out = pNodeAnim->mPositionKeys[0].mValue;
-		return;
-	}
-
-	AnimationTime = fmod(AnimationTime, ((float)pNodeAnim->mPositionKeys[pNodeAnim->mNumPositionKeys - 1].mTime - (float)pNodeAnim->mPositionKeys[0].mTime))
-		+ (float)pNodeAnim->mPositionKeys[0].mTime;
-
-	unsigned int PositionIndex = FindPosition(AnimationTime, pNodeAnim);
-	unsigned int NextPositionIndex = (PositionIndex + 1);
-	assert(NextPositionIndex < pNodeAnim->mNumPositionKeys);
-	float DeltaTime = pNodeAnim->mPositionKeys[NextPositionIndex].mTime - pNodeAnim->mPositionKeys[PositionIndex].mTime;
-	float Factor = (AnimationTime - (float)pNodeAnim->mPositionKeys[PositionIndex].mTime) / DeltaTime;
-	assert(Factor >= 0.0f && Factor <= 1.0f);
-	const aiVector3D& StartPositionV = pNodeAnim->mPositionKeys[PositionIndex].mValue;
-	const aiVector3D& EndPositionV = pNodeAnim->mPositionKeys[NextPositionIndex].mValue;
-	Out = Factor * StartPositionV + (1 - Factor) * EndPositionV;
-	//if (Out.SquareLength() != 0) Out = Out.Normalize();
+void Model::CalcInterpolatedScaling(aiVector3D& out, float time, const aiNodeAnim* channel) {
+	sampleTrack(out, time, channel->mScalingKeys, channel->mNumScalingKeys, interpolateVector);
 }
 
-unsigned int Model::FindPosition(float AnimationTime, const aiNodeAnim* pNodeAnim)
-{
-	assert(pNodeAnim->mNumPositionKeys > 0);
+void Model::CalcInterpolatedPosition(aiVector3D& out, float time, const aiNodeAnim* channel) {
+	sampleTrack(out, time, channel->mPositionKeys, channel->mNumPositionKeys, interpolateVector);
+}
 
-	for (unsigned int i = 0; i < pNodeAnim->mNumPositionKeys - 1; i++) {
-		if (AnimationTime < (float)pNodeAnim->mPositionKeys[i + 1].mTime) {
-			return i;
-		}
-	}
-
-	assert(0);
+void Model::CalcInterpolatedRotation(aiQuaternion& out, float time, const aiNodeAnim* channel) {
+	sampleTrack(out, time, channel->mRotationKeys, channel->mNumRotationKeys,
+		[](const aiQuaternion& a, const aiQuaternion& b, float factor) {
+			aiQuaternion rotation;
+			aiQuaternion::Interpolate(rotation, a, b, factor);
+			return rotation.Normalize();
+		});
 }
 
 unsigned int TextureFromFile(const string& path)
@@ -575,7 +486,7 @@ unsigned int TextureFromFile(const string& path)
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 
 		stbi_image_free(data);
 	}
@@ -584,8 +495,6 @@ unsigned int TextureFromFile(const string& path)
 		printf("Texture failed to load at path: %s\n", path);
 		stbi_image_free(data);
 	}
-
-	printf("texture Id is: %d\n", textureID);
 
 	return textureID;
 }

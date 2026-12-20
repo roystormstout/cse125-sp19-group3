@@ -322,7 +322,7 @@ unordered_set<unsigned int> compareSets(unordered_set<unsigned int> set1, unorde
 }
 
 
-Transform * Serialization::deserializeSceneGraph(char *data, unordered_map<unsigned int, Transform *> &clientSceneGraphMap, GLuint particleTexture, Shader * particleShader) {
+Transform * Serialization::deserializeSceneGraph(char *&data, unordered_map<unsigned int, Transform *> &clientSceneGraphMap, GLuint particleTexture, Shader * particleShader) {
 	Transform * root = NULL;
 	unsigned int numNodes;
 	memcpy(&numNodes, data, sizeof(unsigned int));

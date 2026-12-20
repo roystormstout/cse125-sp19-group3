@@ -28,21 +28,13 @@ void main() {
 		BoneTransform += BoneMtx[BoneIDs_2[2]] * Weights_2[2];
 		BoneTransform += BoneMtx[BoneIDs_2[3]] * Weights_2[3];
 
-		//if (Weights[0] == 0) {
-		//    BoneTransform = mat4(1);
-		//}
-
-
-	vec4 PosL = BoneTransform * vec4(position, 1.0);
-	vec4 NormalL = BoneTransform * vec4(normal, 0.0);
-
-	gl_Position = ModelViewProjMtx * PosL;
-	//gl_Position = ModelViewProjMtx * vec4(position, 1.0);
-
-	fragPosition = vec3(ModelMtx * PosL);
-	fragNormal = normalize(vec3(ModelMtx * NormalL));
-	//fragPosition = vec3(ModelMtx * vec4(position, 1.0));
-	//fragNormal = vec3(ModelMtx * vec4(normal, 0.0));
+	// Accessories can contain rigid vertices with no bone weights.
+	float total = dot(Weights + Weights_2, vec4(1.0));
+	mat4 skin = total > .0001 ? BoneTransform / total : mat4(1.0);
+	vec4 local = skin * vec4(position, 1.0);
+	gl_Position = ModelViewProjMtx * local;
+	fragPosition = vec3(ModelMtx * local);
+	fragNormal = normalize(mat3(ModelMtx) * mat3(skin) * normal);
 
 	texCoord = texCoordIn;
 }

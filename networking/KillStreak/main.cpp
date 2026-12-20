@@ -12,6 +12,7 @@ using namespace std;
 
 ServerGame * server = nullptr;
 ClientGame * client = nullptr;
+MatchMode matchMode = MatchMode::Network;
 
 
 // launch initialized server (called by new thread)
@@ -53,7 +54,7 @@ void init_server(int multi=0)
 
 
 // initialize and run client
-void init_client()
+void init_client(ArcheType replay = NONE)
 {
 
 	// parse config
@@ -72,6 +73,7 @@ void init_client()
 
 	logger()->info("Launching Killstreak client");
 	client = new ClientGame(host, port, char_select_time);
+	client->replayClass = replay;
 	client->run();
 
 }
@@ -81,7 +83,7 @@ int main(int argc, char** argv) {
 	initLogging();
 	auto log = logger();
 
-	if (argc != 2)
+	if (argc != 2 && argc != 3)
 	{
 		cerr << "Invalid number of arguments" << endl;
 		return EX_USAGE;
@@ -92,6 +94,16 @@ int main(int argc, char** argv) {
 	// Can then use 'enabled' to check if we should run server or client. 
 
 	std::string arg = argv[1];
+	ArcheType replay = NONE;
+	if (argc == 3) {
+		const string choice = argv[2];
+		if ((arg != "local" && arg != "practice" && arg != "spectate") ||
+			choice.size() != 1 || choice[0] < '1' || choice[0] > '4') {
+			cerr << "Expected a local class number from 1 to 4" << endl;
+			return EX_USAGE;
+		}
+		replay = static_cast<ArcheType>(choice[0] - '0');
+	}
 	if (arg == "server")	  // run the server
 	{
 		init_server();
@@ -100,14 +112,18 @@ int main(int argc, char** argv) {
 	{
 		init_client();
 	}
-	else if (arg == "multi") // run both server and single client
+	else if (arg == "multi" || arg == "local" || arg == "practice" || arg == "spectate")
 	{
+		if (arg == "local") matchMode = MatchMode::Arena;
+		if (arg == "practice") matchMode = MatchMode::Practice;
+		if (arg == "spectate") matchMode = MatchMode::Spectate;
 		init_server(1);
-		init_client();
+		init_client(replay);
 	}
 	else
 	{
-		log->error("Invalid arg: Must enter 'server', 'client', or 'multi'");
+		log->error("Expected server, client, multi, local, practice, or spectate");
+		return EX_USAGE;
 	}
 
 

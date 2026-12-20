@@ -16,22 +16,16 @@ public:
 	~ClientNetwork();
 
 	// Serialize character selection packet & send to server
-	int sendToServer(ClientSelectionPacket packet);
-
-	// Serialize end prep phase packet & send to server
-	//int sendToServer(ClientStartKillPhasePacket packet);
+	int sendToServer(const ClientSelectionPacket& packet);
 
 	// Serialize packet & send to server
-	int sendToServer(ClientInputPacket packet);
+	int sendToServer(const ClientInputPacket& packet);
 
 	// receive data from server then deserialize into ServerInputPacket struct 
-	ServerInputPacket* receivePacket();
+	std::unique_ptr<ServerInputPacket> receivePacket();
 
 	// receive data from server into buffer
 	int receiveData(char* recvbuf);
-
-	// deserialize data from server back into ServerInputPacket struct
-	ServerInputPacket* deserializeSP(char* temp_buff);
 
 	void closeSocket();
 };

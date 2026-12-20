@@ -10,37 +10,32 @@ ScenePlayer::ScenePlayer(unsigned int playerId, unsigned int playerRootId, Arche
 	this->isSilenced = false;
 	this->isEvading = false;
 	this->serverScene = serverScene;
-	auto skills = (*(serverScene->archetype_skillset))[modelType];
-	for (unsigned int skill_id : skills) {
-		Skill skill = (*(serverScene->skill_map))[skill_id];
-		availableSkills.push_back(*(new Skill(skill_id, skill.level, skill.skillName, skill.range, skill.cooldown, skill.duration, skill.speed)));
-	}
+	for (auto id : serverScene->archetype_skillset->at(modelType))
+		availableSkills.push_back(serverScene->skill_map->at(id));
 }
 
-void ScenePlayer::translate(glm::vec3 forward) {
-	currentPos += forward * speed;
-	playerRoot->translation = glm::translate(glm::mat4(1.0f), forward * speed) * playerRoot->translation;
-	//printf("currentPos to: %f %f %f\n", currentPos.x, currentPos.y, currentPos.z);
+Point ScenePlayer::nextStep() const {
+	const Point delta = destination - currentPos;
+	const float distance = glm::length(delta);
+	return distance <= speed ? delta : delta * (speed / distance);
 }
 
-void ScenePlayer::rotate(float angle, glm::vec3 axis) {
-	currentOri = glm::normalize(glm::vec3(glm::rotate(glm::mat4(1.0f), angle, axis) * glm::vec4(currentOri, 0)));
-	axis = glm::normalize(glm::vec3(glm::inverse(playerRoot->rotation) * glm::vec4(axis, 0)));
-	// printf("axis is: %f, %f, %f\n", axis.x, axis.y, axis.z);
-	glm::mat4 rotM = glm::rotate(glm::mat4(1.0f), angle, axis);
-	playerRoot->rotation = playerRoot->rotation * rotM;
-	// printf("current orientation is: %f, %f, %f\n", currentOri.x, currentOri.y, currentOri.z);
+void ScenePlayer::face(Point direction) {
+	if (direction.x == 0 && direction.z == 0) return;
+	playerRoot->rotation = glm::rotate(glm::mat4(1.0f), atan2f(direction.x, direction.z), Point(0, 1, 0));
 }
 
-void ScenePlayer::move() {
-	//printf("dest::%f %f %f\n", destination.x, destination.y, destination.z);
-	glm::vec3 forwardVector = destination - currentPos;
-	if (glm::length(forwardVector) > 0.6f) {
-		forwardVector = glm::normalize(forwardVector);
-		//printf("forward to: %f %f %f\n", forwardVector.x, forwardVector.y, forwardVector.z);
-		//moving forward :
-		translate(forwardVector);
+void ScenePlayer::move(double now) {
+	const Point step = nextStep();
+	if (glm::length(step) > 0.0001f) {
+		if (now >= aimUntil || warriorIsChargingServer || isEvading) face(step);
+		currentPos += step;
+		playerRoot->translation = glm::translate(glm::mat4(1), currentPos);
 		movementMode = run;
+		if (glm::distance(currentPos, destination) < 0.001f && !waypoints.empty()) {
+			destination = waypoints.back();
+			waypoints.pop_back();
+		}
 	}
 	else {
 		if (modelType == WARRIOR && warriorIsChargingServer) {
@@ -53,14 +48,24 @@ void ScenePlayer::move() {
 }
 
 void ScenePlayer::setDestination(glm::vec3 newDest) {
+	waypoints.clear();
 	destination = newDest;
 }
 
-void ScenePlayer::update() {
-	move();
-	playerRoot->update();
+void ScenePlayer::follow(std::vector<Point> path) {
+	while (!path.empty() && glm::distance(path.back(), currentPos) < 0.001f) path.pop_back();
+	if (path.empty()) {
+		setDestination(currentPos);
+	} else {
+		destination = path.back();
+		path.pop_back();
+		waypoints = std::move(path);
+	}
+	acceptedGoal = waypoints.empty() ? destination : waypoints.front();
+	++moveSequence;
 }
 
-void ScenePlayer::animate(double currTime) {
-	//model->BoneTransform(string("idlerunning"), currTime);
+void ScenePlayer::update(double now) {
+	move(now);
+	playerRoot->update();
 }

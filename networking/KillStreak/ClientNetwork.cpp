@@ -85,36 +85,12 @@ void ClientNetwork::closeSocket() {
 /*
 	Serialize character selection packet then send to server.
 */
-int ClientNetwork::sendToServer(ClientSelectionPacket packet) {
-	char serialized[sizeof(ClientSelectionPacket)];
-	memcpy(serialized, &packet, sizeof(ClientSelectionPacket));
-
-	int sentLength = send(ConnectSocket, serialized, sizeof(ClientSelectionPacket), 0);
-	return sentLength;
+int ClientNetwork::sendToServer(const ClientSelectionPacket& packet) {
+	return NetworkServices::sendMessage(ConnectSocket, reinterpret_cast<const char*>(&packet), sizeof(packet));
 }
 
-/*
-	Serialize end prep phase packet then send to server.
-*/
-/*
-int ClientNetwork::sendToServer(ClientStartKillPhasePacket packet) {
-	char serialized[sizeof(ClientStartKillPhasePacket)];
-	memcpy(serialized, &packet, sizeof(ClientStartKillPhasePacket));
-
-	int sentLength = send(ConnectSocket, serialized, sizeof(ClientStartKillPhasePacket), 0);
-	return sentLength;
-}
-*/
-
-/*
-	Serialize a packet then send to server.
-*/
-int ClientNetwork::sendToServer(ClientInputPacket packet) {
-	char serialized[sizeof(ClientInputPacket)];
-	memcpy(serialized, &packet, sizeof(ClientInputPacket));
-
-	int sentLength = send(ConnectSocket, serialized, sizeof(ClientInputPacket), 0);
-	return sentLength;
+int ClientNetwork::sendToServer(const ClientInputPacket& packet) {
+	return NetworkServices::sendMessage(ConnectSocket, reinterpret_cast<const char*>(&packet), sizeof(packet));
 }
 
 
@@ -124,18 +100,10 @@ int ClientNetwork::sendToServer(ClientInputPacket packet) {
 
 	-- Return deserialized packet from server, 0 on error
 */
-ServerInputPacket* ClientNetwork::receivePacket()
+std::unique_ptr<ServerInputPacket> ClientNetwork::receivePacket()
 {
-
-	// allocate buffer & receive data from client
-	char* temp_buff = (char*)malloc(sizeof(ServerInputPacket));
-	int bytes_read = receiveData(temp_buff);
-
-	// client closed conection/error?
-	if (!bytes_read || bytes_read == SOCKET_ERROR) return 0;
-
-	// deserialize data into memory, point packet to it
-	ServerInputPacket* packet = deserializeSP(temp_buff);
+	auto packet = std::make_unique<ServerInputPacket>();
+	if (receiveData(reinterpret_cast<char*>(packet.get())) != sizeof(*packet)) return nullptr;
 	return packet;
 }
 
@@ -177,15 +145,4 @@ int ClientNetwork::receiveData(char * recvbuf)
 	}
 
 	return sizeof(ServerInputPacket);
-
-}
-
-
-/*
-	Deserialize data sent from server back into a ServerInputPacket struct.
-	-- Return reconstructed ServerInputPacket
-*/
-ServerInputPacket* ClientNetwork::deserializeSP(char* temp_buff)
-{
-	return reinterpret_cast<ServerInputPacket*>(temp_buff);
 }

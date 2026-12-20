@@ -7,6 +7,8 @@
 #include "CoreTypes.hpp"
 #include "PlayerData.hpp"
 #include <queue>
+#include <condition_variable>
+#include <mutex>
 
 typedef enum { LOBBY, KILL, PREPARE, FINAL, SUMMARY } ClientStatus;
 class ClientGame {
@@ -20,12 +22,23 @@ public:
 	int round_number;
 	int client_id;
 	list<int>* killstreak_data;
-	unsigned int cheatingPoints;
+	unsigned int cheatingPoints = 0;
+	ArcheType previousPick = NONE;
+	int previousStake = 0;
+	ArcheType lobbyClass = MAGE;
+	ArcheType replayClass = NONE;
+	int exitCode = 0;
+	bool previewing = false;
+	bool confirmClass = false;
+	bool editingName = false;
+	bool toggleNameFocus = false;
+	bool showControls = false;
+	int practiceHits[TOTAL_ROUNDS] = {};
+	int practiceDeaths[TOTAL_ROUNDS] = {};
 
 	void run();
 	int join_game();
-	void handleServerInputPacket(ServerInputPacket* packet);
-	int handleCharacterSelectionPacket(ServerInputPacket* packet);
+	void handleServerInputPacket(ServerInputPacket& packet);
 	int sendCharacterSelection(string username, ArcheType character);
 	int waitingInitScene();
 	int switchPhase();
@@ -41,15 +54,15 @@ public:
 	ClientInputPacket createInitPacket();
 	ClientInputPacket createGameInfoPacket();
 	ClientInputPacket createEndKillPhasePacket();
-	ClientSelectionPacket createCharacterSelectedPacket(std::string username, ArcheType type);
-
 protected:
-	PCSTR host;
-	PCSTR serverPort;
+	static void listenToServer(void* arg);
+	std::unique_ptr<ServerInputPacket> waitForPhase(ServerPacketType expected);
 	ClientStatus currPhase = LOBBY;
 	int char_select_time;				// time allotted to make character selection
-	ServerInputQueue* serverPackets;	// queue of packets from server
-	mutex* q_lock;						// lock for queue
+	ServerInputQueue serverPackets;
+	std::mutex queueLock;
+	std::condition_variable packetReady;
+	bool disconnected = false;
 	vector<int> cooldown_times;
 
 	friend class ClientScene;

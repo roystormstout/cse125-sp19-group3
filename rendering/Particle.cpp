@@ -1,7 +1,6 @@
 #pragma warning(disable : 4996)
 #include "Particle.h"
 #include "ClientScene.h"
-#define MaxParticles 20
 
 static GLfloat g_vertex_buffer_data[] = {
 	-0.5f, -0.5f, 0.0f,
@@ -9,35 +8,6 @@ static GLfloat g_vertex_buffer_data[] = {
 	-0.5f,  0.5f, 0.0f,
 	0.5f,  0.5f, 0.0f,
 };
-static GLfloat* g_particule_position_size_data = new GLfloat[MaxParticles * 4];
-static GLubyte* g_particule_color_data = new GLubyte[MaxParticles * 4];
-
-int LastUsedParticle = 0;
-Particle ParticlesContainer[MaxParticles];
-void SortParticles() {
-	std::sort(&ParticlesContainer[0], &ParticlesContainer[MaxParticles]);
-}
-int newparticles = 12;
-// Finds a Particle in ParticlesContainer which isn't used yet.
-// (i.e. life < 0);
-int FindUnusedParticle() {
-
-	for (int i = LastUsedParticle; i<MaxParticles; i++) {
-		if (ParticlesContainer[i].life < 0) {
-			LastUsedParticle = i;
-			return i;
-		}
-	}
-
-	for (int i = 0; i<LastUsedParticle; i++) {
-		if (ParticlesContainer[i].life < 0) {
-			LastUsedParticle = i;
-			return i;
-		}
-	}
-
-	return 0; // All particles are taken, override the first one
-}
 
 GLuint loadBMP_custom(const char * imagepath) {
 
@@ -128,29 +98,8 @@ GLuint loadBMP_custom(const char * imagepath) {
 Particles::Particles(GLuint particleTexture, Shader * particleShader, glm::vec3 pos) {
 	this->shader = particleShader;
 	translation = pos;
-	// Create and compile our GLSL program from the shaders
-	auto programID = shader->ID;
-	// Vertex shader
-	GLuint CameraRight_worldspace_ID = glGetUniformLocation(programID, "CameraRight_worldspace");
-	GLuint CameraUp_worldspace_ID = glGetUniformLocation(programID, "CameraUp_worldspace");
-	GLuint ViewProjMatrixID = glGetUniformLocation(programID, "VP");
-
-	// fragment shader
-	GLuint TextureID = glGetUniformLocation(programID, "myTextureSampler");
-
-
-	static GLfloat* g_particule_position_size_data = new GLfloat[MaxParticles * 4];
-	static GLubyte* g_particule_color_data = new GLubyte[MaxParticles * 4];
-
-	for (int i = 0; i<MaxParticles; i++) {
-		ParticlesContainer[i].life = -1.0f;
-		ParticlesContainer[i].cameradistance = -1.0f;
-	}
-
-
-	SortParticles();
-	Texture = particleTexture;// loadTexture("../textures/flame.png");
-	//Texture = loadBMP_custom(filepath);
+	lastDraw = glfwGetTime();
+	Texture = particleTexture;
 
 	// The VBO containing the 4 vertices of the particles.
 	// Thanks to instancing, they will be shared by all particles.
@@ -172,20 +121,19 @@ Particles::Particles(GLuint particleTexture, Shader * particleShader, glm::vec3 
 
 }
 
-Particles::~Particles() {}
+Particles::~Particles() {
+	glDeleteBuffers(1, &billboard_vertex_buffer);
+	glDeleteBuffers(1, &particles_position_buffer);
+	glDeleteBuffers(1, &particles_color_buffer);
+}
 
 void Particles::update(glm::vec3 move) {
 	translation = move;
-
-	for (int i = 0; i<newparticles; i++) {
-		int particleIndex = FindUnusedParticle();
-		reinitParticle(ParticlesContainer[particleIndex]);
-	}
 }
 
 void Particles::reinitParticle(Particle& p) {
-	p.life = 0.1f + (rand() % 2000) / 8000.0f;
-	p.pos = translation + glm::vec3(0.0f, 1.5f, 1.0f);
+	p.life = 0.06f + (rand() % 100) / 1000.0f;
+	p.pos = translation;
 
 	float spread = 5.0f;
 	glm::vec3 maindir = glm::vec3(0.0f, 1.0f, -3.0f);
@@ -215,56 +163,27 @@ void Particles::draw() {
 
 	// fragment shader
 	GLuint TextureID = glGetUniformLocation(programID, "myTextureSampler");
-	float delta = 0.016f;
-
-
-
-	// Simulate all particles
-	int ParticlesCount = 0;
-	for (int i = 0; i<MaxParticles; i++) {
-
-		Particle& p = ParticlesContainer[i]; // shortcut
-
-		if (p.life > 0.0f) {
-
-			// Decrease life
-			p.life -= delta;
-			if (p.life > 0.0f) {
-
-				// Simulate simple physics : gravity only, no collisions
-				//p.speed += glm::vec3(0.0f, -1.0f, 0.0f);
-				p.pos += (p.speed*delta);
-				p.cameradistance = glm::length2(p.pos - glm::vec3(0.0f, 50.0f, 0.0f));
-				//ParticlesContainer[i].pos += glm::vec3(0.0f,10.0f, 0.0f) * (float)delta;
-
-				// Fill the GPU buffer
-				g_particule_position_size_data[4 * ParticlesCount + 0] = p.pos.x;
-				g_particule_position_size_data[4 * ParticlesCount + 1] = p.pos.y;
-				g_particule_position_size_data[4 * ParticlesCount + 2] = p.pos.z;
-
-				g_particule_position_size_data[4 * ParticlesCount + 3] = p.size;
-
-				g_particule_color_data[4 * ParticlesCount + 0] = p.r;
-				g_particule_color_data[4 * ParticlesCount + 1] = p.g;
-				g_particule_color_data[4 * ParticlesCount + 2] = p.b;
-				g_particule_color_data[4 * ParticlesCount + 3] = p.a;
-
-			}
-			else {
-				// Particles that just died will be put at the end of the buffer in SortParticles();
-				p.cameradistance = -1.0f;
-				reinitParticle(p);
-			}
-
-			ParticlesCount++;
-
-		}
-		else {
-			reinitParticle(p);
-		}
+	const double now = glfwGetTime();
+	const float delta = static_cast<float>(now - lastDraw);
+	lastDraw = now;
+	GLfloat g_particule_position_size_data[MaxParticles * 4];
+	GLubyte g_particule_color_data[MaxParticles * 4];
+	const int ParticlesCount = MaxParticles;
+	for (int i = 0; i < MaxParticles; ++i) {
+		auto& p = trail[i];
+		p.life -= delta;
+		if (p.life <= 0) reinitParticle(p);
+		else p.pos += p.speed * delta;
+		const float fade = glm::clamp(p.life / 0.12f, 0.0f, 1.0f);
+		g_particule_position_size_data[4*i] = p.pos.x;
+		g_particule_position_size_data[4*i+1] = p.pos.y;
+		g_particule_position_size_data[4*i+2] = p.pos.z;
+		g_particule_position_size_data[4*i+3] = p.size * fade;
+		g_particule_color_data[4*i] = p.r;
+		g_particule_color_data[4*i+1] = p.g;
+		g_particule_color_data[4*i+2] = p.b;
+		g_particule_color_data[4*i+3] = static_cast<GLubyte>(p.a * fade);
 	}
-
-	SortParticles();
 
 
 	//printf("%d ",ParticlesCount);
@@ -351,7 +270,9 @@ void Particles::draw() {
 								 // This is equivalent to :
 								 // for(i in ParticlesCount) : glDrawArrays(GL_TRIANGLE_STRIP, 0, 4), 
 								 // but faster.
+	glDepthMask(GL_FALSE);
 	glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, ParticlesCount);
+	glDepthMask(GL_TRUE);
 
 	glDisableVertexAttribArray(0);
 	glDisableVertexAttribArray(1);
