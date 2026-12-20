@@ -71,7 +71,7 @@ public:
 	}
 
 	// render the mesh
-	void draw(Shader * shader, const glm::mat4 &viewProjMtx, unsigned int textureId)
+	void draw(Shader * shader, const glm::mat4 &viewProjMtx, unsigned int textureId, GLsizei instances = 1)
 	{
 		// bind appropriate textures
 		//unsigned int diffuseNr = 1;
@@ -107,7 +107,10 @@ public:
 
 		// draw mesh
 		glBindVertexArray(VAO);
-		glDrawElements(GL_TRIANGLES, indices.size(), GL_UNSIGNED_INT, 0);
+		if (instances == 1)
+			glDrawElements(GL_TRIANGLES, indices.size(), GL_UNSIGNED_INT, 0);
+		else
+			glDrawElementsInstanced(GL_TRIANGLES, indices.size(), GL_UNSIGNED_INT, nullptr, instances);
 		glBindVertexArray(0);
 
 		// always good practice to set everything back to defaults once configured.

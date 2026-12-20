@@ -2,6 +2,7 @@
 #define _WINDOW_H_
 
 #include <iostream>
+#include <random>
 #include <vector>
 #include <GL/glew.h>
 #include <queue> 
@@ -103,6 +104,9 @@ public:
 
 private:
 	ArenaNavigation navigation;
+	std::mt19937 respawnRandom{std::random_device{}()};
+	std::vector<Point> respawnSites;
+	Point chooseRespawn(unsigned id);
 	Transform * root;
 	Transform * playerRoot;
 	Transform * skillRoot;

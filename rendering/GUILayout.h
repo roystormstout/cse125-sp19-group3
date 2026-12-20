@@ -495,10 +495,16 @@ static void ui_kill_info(struct nk_context *ctx, struct media *media, int width,
 static void ui_kill_timer(nk_context* ctx, media* art, ClientGame* game) {
 	const int seconds = remainingSeconds(game->prepareTimer);
 	char timer[16];
-	sprintf(timer, "%d:%02d", seconds / 60, seconds % 60);
-	nk_style_set_font(ctx, &art->font_48->handle);
-	nk_layout_row_dynamic(ctx, 48, 1);
-	nk_label_colored(ctx, timer, NK_TEXT_CENTERED, seconds <= TIMER_COUNTDOWN ? highlightColor : textColor);
+	const int count = sprintf(timer, "%d:%02d", seconds / 60, seconds % 60);
+	const auto* font = &art->font_48->handle;
+	const auto bounds = nk_window_get_bounds(ctx);
+	const float width = font->width(font->userdata, font->height, timer, count);
+	auto box = nk_rect(bounds.x + (bounds.w-width)*.5f, bounds.y + 10, width+2, 48);
+	auto* canvas = nk_window_get_canvas(ctx);
+	const auto clear = nk_rgba(0,0,0,0);
+	nk_draw_text(canvas, box, timer, count, font, clear, nk_rgb(6,8,15));
+	box.y -= 2;
+	nk_draw_text(canvas, box, timer, count, font, clear, seconds <= TIMER_COUNTDOWN ? highlightColor : textColor);
 	if (!seconds) game->switchPhase();
 }
 
@@ -650,12 +656,15 @@ kill_layout(struct nk_context *ctx, struct media *media, int width, int height, 
 	ClientGame* game, guiStatus & gStatus) {
 	struct nk_style *s = &ctx->style;
 	set_style(ctx, THEME_BLACK);
-	nk_style_push_style_item(ctx, &s->window.fixed_background, nk_style_item_color(panelColor));
+	// Let cover remain visible as the camera moves beneath the clock.
+	nk_style_push_style_item(ctx, &s->window.fixed_background, nk_style_item_color(nk_rgba(12,14,22,42)));
 	if (nk_begin(ctx, "kill_title", nk_rect(width/2-70, inset, 140, 66),
 		NK_WINDOW_NO_SCROLLBAR | NK_WINDOW_NO_INPUT)) {
 		ui_kill_timer(ctx, media, game);
 	}
 	nk_end(ctx);
+	nk_style_pop_style_item(ctx);
+	nk_style_push_style_item(ctx, &s->window.fixed_background, nk_style_item_color(panelColor));
 	if (!gStatus.killStreakUpdates.empty() || game->prepareTimer <= chrono::seconds(1)) {
 		nk_style_set_font(ctx, &media->font_22->handle);
 		if (nk_begin(ctx, "Streak", nk_rect(width/2-156, 104, 312, 48), NK_WINDOW_NO_SCROLLBAR | NK_WINDOW_NO_INPUT)) {

@@ -47,7 +47,7 @@ GLuint loadTexture(const char * imagepath) {
 	glBindTexture(GL_TEXTURE_2D, textureID);
 
 	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_NEAREST);
-	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR_MIPMAP_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
@@ -85,17 +85,20 @@ static GLuint bakeGroundMask(const vector<Transform*>& scenery) {
 		const int model = *object->model_ids.begin();
 		const auto pos = Point(object->M[3]);
 		const int x = int((pos.x + 48) * 4), z = int((pos.z + 64) * 4);
-		const bool lantern = model == 107 || model == 109 || model == 111;
+		const bool cover = model == 107;
+		const bool lantern = cover || model == 109 || model == 111;
 		const float spread = model == 104 || model == 111 ? 38.0f : 15.0f;
 		for (int j = std::max(z-44,0); j <= std::min(z+44,size-1); ++j) {
 			for (int i = std::max(x-44,0); i <= std::min(x+44,size-1); ++i) {
 				const float dx = float(i-x), dz = float(j-z);
 				const auto index = (j * size + i) * 2;
-				const float shade = 1 - glm::smoothstep(spread*.28f, spread, glm::length(glm::vec2(dx+3,dz-2)));
+				const float shade = cover
+					? 1 - glm::smoothstep(6.f, 12.f, std::max(abs(dx), abs(dz)))
+					: 1 - glm::smoothstep(spread*.28f, spread, glm::length(glm::vec2(dx+3,dz-2)));
 				mask[index] = std::max(mask[index], GLubyte(shade*255));
 				if (lantern) {
-					const float glow = 1 - glm::smoothstep(0.0f, 38.0f, glm::length(glm::vec2(dx,dz-5)));
-					mask[index+1] = std::max(mask[index+1], GLubyte(glow*glow*220));
+					const float glow = 1 - glm::smoothstep(0.0f, cover ? 19.f : 38.f, glm::length(glm::vec2(dx,dz-5)));
+					mask[index+1] = std::max(mask[index+1], GLubyte(glow*glow*(cover ? 115 : 220)));
 				}
 			}
 		}
@@ -122,6 +125,9 @@ void ClientScene::initialize_objects(ClientGame * game, ClientNetwork * network,
 	particleShader = new Shader(PARTICLE_VERTEX_SHADER_PATH, PARTICLE_FRAGMENT_SHADER_PATH);
 	circleShader = new Shader(CIRCLE_VERTEX_SHADER_PATH, CIRCLE_FRAGMENT_SHADER_PATH);
 	particleTexture = loadTexture("../textures/flame.png");
+	GLint stencilBits = 0;
+	glGetIntegerv(GL_STENCIL_BITS, &stencilBits);
+	if (stencilBits < 3) logger()->warn("Character outlines disabled: insufficient stencil bits");
 	ifstream json_model_paths("../model_paths.json");
 	json pathObjs = json::parse(json_model_paths);
 	for (auto & obj : pathObjs["data"]) {
@@ -134,6 +140,7 @@ void ClientScene::initialize_objects(ClientGame * game, ClientNetwork * network,
 				0 
 			};
 			auto model = models.at((unsigned int)obj["model_id"]).model;
+			if (stencilBits >= 3) model->outlineId = obj["model_id"];
 			model->ticksPerSecond = obj["ticks_per_second"];
 			for (const auto& clip : obj["animations"]) {
 				model->animation_frames.push_back({(float)clip[0] * model->ticksPerSecond / 30.0f,
@@ -353,6 +360,7 @@ GLFWwindow* ClientScene::create_window()
 
 	const char* driver = std::getenv("GALLIUM_DRIVER");
 	const bool software = driver && std::string(driver) == "llvmpipe";
+	glfwWindowHint(GLFW_STENCIL_BITS, 8);
 	if (!software) glfwWindowHint(GLFW_SAMPLES, 4);
 	auto monitor = glfwGetPrimaryMonitor();
 	const GLFWvidmode* mode = glfwGetVideoMode(monitor);
@@ -653,6 +661,7 @@ void ClientScene::renderKillPhase(GLFWwindow* window) {
 	const Point focus = tracking ? Point(clientSceneGraphMap.at(player.root_id)->M[3]) : camera->cam_look_at;
 	animationShader->use();
 	animationShader->setVec3("cameraPosition", camera->cam_pos);
+	animationShader->setVec2("pixelStep", 2.0f / width, 2.0f / height);
 	staticShader->use();
 	staticShader->setVec3("cameraPosition", camera->cam_pos);
 	staticShader->setVec3("focusPosition", focus + Point(0, 3, 0));
@@ -736,7 +745,17 @@ void ClientScene::renderKillPhase(GLFWwindow* window) {
 				}
 			}
 			if (isArena()) {
-				vector<struct nk_rect> tags;
+				// Keep nameplates off the raised stone caps, even at spectator zoom.
+				vector<struct nk_rect> occupied;
+				for (const auto* object : env_objs) {
+					if (!object->model_ids.count(107)) continue;
+					const auto center = Point(object->M[3]);
+					const auto back = project(center + Point(0, 3.65f, -1.75f));
+					const auto front = project(center + Point(0, 3.35f, 1.75f));
+					const float halfWidth = project(center + Point(1.75f, 3.35f, 1.75f)).x - front.x;
+					occupied.push_back(nk_rect(std::min(back.x, front.x) - halfWidth, back.y,
+						std::abs(front.x - back.x) + 2 * halfWidth, front.y - back.y));
+				}
 				for (int id = 0; id < ARENA_SIZE; ++id) {
 					const auto actor = arenaPlayers[id];
 					if (!actor || arenaDead[id] || !actor->enabled) continue;
@@ -757,14 +776,17 @@ void ClientScene::renderKillPhase(GLFWwindow* window) {
 					const float tagWidth = len+16+badge;
 					auto tag = nk_rect(glm::clamp(pos.x-tagWidth/2, 0.0f, std::max(0.0f,width-tagWidth)),
 						head.y-32, tagWidth, 28);
-					for (size_t pass = 0; pass < tags.size(); ++pass) {
-						for (const auto& other : tags) {
-							if (tag.x < other.x+other.w && tag.x+tag.w > other.x && std::abs(tag.y-other.y)<30)
-								tag.y = other.y - 30;
+					for (size_t pass = 0; pass < occupied.size(); ++pass) {
+						const auto y = tag.y;
+						for (const auto& other : occupied) {
+							if (tag.x < other.x+other.w && tag.x+tag.w > other.x &&
+								tag.y < other.y+other.h+2 && tag.y+tag.h+2 > other.y && other.y >= tag.h+2)
+								tag.y = other.y - tag.h - 2;
 						}
+						if (tag.y == y) break;
 					}
 					if (tag.y < 0) continue;
-					tags.push_back(tag);
+					occupied.push_back(tag);
 					nk_fill_rect(canvas, tag, 2, actor->isSilenced ? silenceInk : panelColor);
 					if (actor->isSilenced) silenceSeal(canvas, tag.x+14, tag.y+14);
 					if (warning) nk_fill_rect(canvas, nk_rect(tag.x,tag.y+tag.h-3,tag.w,3), 0, nk_rgb(255,111,70));
@@ -821,9 +843,7 @@ void ClientScene::display_callback(GLFWwindow* window)
 		return;
 	}
 	glViewport(0, 0, width, height);
-	//glClear(GL_COLOR_BUFFER_BIT);
-	//glClearColor(bg.r, bg.g, bg.b, bg.a);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
 	if (game->currPhase == ClientStatus::LOBBY) renderLobbyPhase(window);
 	else if (game->currPhase == ClientStatus::KILL) renderKillPhase(window);
@@ -1231,6 +1251,7 @@ void ClientScene::handleServerTickPacket(ServerInputPacket& packet) {
 	sz += sizeof(server_alive);
 	data += sizeof(server_alive);
 
+	const bool respawning = server_alive && !player.isAlive;
 	// Server tells client they died --> set respawn time
 	if (!spectating() && !server_alive && player.isAlive)
 	{
@@ -1249,7 +1270,7 @@ void ClientScene::handleServerTickPacket(ServerInputPacket& packet) {
 	}
 
 	// server respawning player (they're alive); client still thinks they're dead
-	else if (server_alive && !player.isAlive) {
+	else if (respawning) {
 		player.isAlive = true;
 		player.action_state = ACTION_MOVEMENT;
 		player.isPrepProjectile = false;
@@ -1411,6 +1432,9 @@ void ClientScene::handleServerTickPacket(ServerInputPacket& packet) {
 	for (int id = 0; id < GAME_SIZE; ++id) {
 		auto* actor = arenaPlayers[id];
 		if (!actor) continue;
+		// A spawn is a teleport, not a movement step through the arena.
+		if (waitingForRound || animationModes.at(archetypes[id])[1] == spawn)
+			actor->M[3] = glm::vec4(actor->destination, 1);
 		actor->isSilenced = false;
 		for (auto childId : actor->children_ids) {
 			auto* child = clientSceneGraphMap.at(childId);
@@ -1459,15 +1483,14 @@ void ClientScene::handleServerTickPacket(ServerInputPacket& packet) {
 	}
 
 	const auto dest = clientSceneGraphMap.at(player.root_id)->destination;
+	if (!spectating()) {
+		if (waitingForRound || respawning) camera->snapTo(dest);
+		else camera->setDestination(dest);
+	}
 	if (waitingForRound) {
-		if (!spectating()) camera->snapTo(dest);
-		for (int id = 0; id < GAME_SIZE; ++id) {
-			auto* actor = arenaPlayers[id];
-			if (actor) actor->M[3] = glm::vec4(actor->destination, 1);
-		}
 		lastAnimationFrame = now;
 		waitingForRound = false;
-	} else if (!spectating()) camera->setDestination(dest);
+	}
 }
 
 

@@ -54,14 +54,24 @@ void main() {
 		lit = mix(lit, vec3(.105,.125,.195), .33*smoothstep(24.0,65.0,length(fragPosition.xz-focusPosition.xz)));
 	}
 	if (materialId == 107) {
-		// Brass cap and an inset ember on the skull stones that mark the central lanes.
-		float d = abs(localOffset.x) + abs(localOffset.z);
-		if (fragNormal.y > .9 && localOffset.y > 3.4) {
-			lit = mix(lit, vec3(.17,.14,.17), .58);
-			if (abs(d-.86) < .09) lit = vec3(.44,.35,.28);
-			if (d < .36) lit = vec3(.72,.56,.35);
+		// The skull projects slightly beyond the center of its square stone cap.
+		vec2 cap = abs(localOffset.xz + vec2(0.0, .045));
+		float edge = max(cap.x, cap.y);
+		if (localOffset.y > 3.36 && normal.y > .3) {
+			float stoneX = fragPosition.x - localOffset.x;
+			float mark = cap.x + cap.y;
+			if (stoneX < 70.0) mark = edge;
+			if (stoneX > 94.0) mark = max(.65*cap.x + cap.y, cap.x);
+			lit = mix(lit, vec3(.21,.24,.31), .74);
+			if (abs(mark-.82) < .10) lit = vec3(.62,.49,.32);
+			if (mark < .32) lit = vec3(.76,.60,.38);
+			if (edge > 1.16) lit = vec3(.08,.10,.15);
+			if (edge > 1.34) lit = mix(vec3(.53,.65,.74), vec3(.32,.42,.55), step(.4,normal.z));
+		} else {
+			lit *= .72 + .28*smoothstep(1.0, 1.6, localOffset.y);
+			if (edge > 1.58 && localOffset.y > 1.3) lit += vec3(.065,.093,.13);
 		}
-		lit += vec3(.30,.105,.018) * (1.0-smoothstep(.0,1.4,localOffset.y));
+		lit += vec3(.17,.065,.018) * (1.0-smoothstep(.0,1.4,localOffset.y));
 	} else if (materialId == 200) {
 		lit = mix(lit, vec3(1.0,.41,.085), .35 + .22 * lightFactor);
 	}

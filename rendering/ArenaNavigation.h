@@ -58,9 +58,15 @@ public:
 		for (int i = 0; i < open.size(); ++i) open[i] = clear(point(i), point(i));
 	}
 
-	bool walkable(Point position) const {
-		return position.x >= low.x && position.x <= high.x && position.z >= low.y && position.z <= high.y &&
-			clear(position, position);
+	bool walkable(Point position, float margin = 0) const {
+		if (position.x < low.x + margin || position.x > high.x - margin ||
+			position.z < low.y + margin || position.z > high.y - margin) return false;
+		const glm::vec2 p(position.x, position.z);
+		for (const auto& box : solids) {
+			if (p.x >= box.low.x - margin && p.x <= box.high.x + margin &&
+				p.y >= box.low.y - margin && p.y <= box.high.y + margin) return false;
+		}
+		return true;
 	}
 
 	// Return a stack, with the next turn at the back and the accepted goal at the front.

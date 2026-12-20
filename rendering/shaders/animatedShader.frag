@@ -14,8 +14,13 @@ uniform bool isCharging;
 uniform bool isInvisible;
 uniform bool silenced;
 uniform float castGlow;
+uniform bool outlinePass;
 
 void main() {
+    if (outlinePass) {
+        finalColor = vec4(0.0, 0.0, 0.0, isInvisible ? .48 : 1.0);
+        return;
+    }
     vec3 n = normalize(fragNormal);
     vec3 eye = normalize(cameraPosition - fragPosition);
     vec3 base = texture(Texture, texCoord).rgb;

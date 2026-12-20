@@ -1,6 +1,7 @@
 #include "ServerScene.h"
 #include "nlohmann\json.hpp"
 #include <fstream>
+#include <stdexcept>
 #include "../networking/KillStreak/Logger.hpp"
 #include <assimp/Importer.hpp>
 #include <assimp/scene.h>
@@ -28,6 +29,9 @@ using json = nlohmann::json;
 #define UNSILENCE           34
 #define END_SILENCE_HEMISPHERE 35
 
+static const Point arenaCenter(82, 0, 33);
+static constexpr float rivalDistance = 21.f;
+
 ServerScene::ServerScene(LeaderBoard* leaderBoard, unordered_map<unsigned int, PlayerMetadata*>* playerMetadatas,
 	unordered_map<unsigned int, Skill>* skill_map, unordered_map<ArcheType, vector<unsigned int>> *archetype_skillset)
 {
@@ -52,7 +56,9 @@ ServerScene::ServerScene(LeaderBoard* leaderBoard, unordered_map<unsigned int, P
 		spawn_loc[PRACTICE_TARGET] = Point(82, 0, 33);
 	}
 	if (isArena()) {
-		spawn_loc = {Point(64, 0, 33), Point(82, 0, 15), Point(100, 0, 33), Point(82, 0, 51)};
+		// Rotate the square slightly to clear the northern tomb and southern graves.
+		const Point west(-28, 0, 6), north(-6, 0, -28);
+		spawn_loc = {arenaCenter + west, arenaCenter + north, arenaCenter - west, arenaCenter - north};
 	}
 
 	initModelPhysics();
@@ -192,6 +198,22 @@ void ServerScene::initEnv() {
 			clearance, model == 100); // Fence segments bound the playable map.
 	}
 	navigation.build();
+	if (isPractice()) return;
+
+	// Sample only the inner courtyard, not the space beyond the perimeter gates.
+	respawnSites.clear();
+	for (int x = -36; x <= 36; x += 2) {
+		for (int z = -28; z <= 28; z += 2) {
+			const Point site = arenaCenter + Point(x, 0, z);
+			if (glm::distance(site, arenaCenter) < 22.f || !navigation.walkable(site, 2.f)) continue;
+			if (std::find(spawn_loc.begin(), spawn_loc.end(), site) != spawn_loc.end()) continue;
+			// The planner can return a partial path for an unreachable destination.
+			const auto path = navigation.route(site, arenaCenter);
+			if (!path.empty() && path.front() == arenaCenter) respawnSites.push_back(site);
+		}
+	}
+
+	if (respawnSites.empty()) throw std::runtime_error("No reachable respawn sites in the courtyard");
 }
 
 void ServerScene::setSpawnShield(ScenePlayer& player, bool active) {
@@ -1274,66 +1296,56 @@ void ServerScene::handlePlayerSkill(unsigned int player_id, Point finalPoint,
 } 
 
 
-/*
-	Client respawned; set status to alive and find new random location to spawn.
-*/
+Point ServerScene::chooseRespawn(unsigned id)
+{
+	if (isPractice()) return spawn_loc.at(id);
+	auto candidates = respawnSites;
+
+	// Prefer distant sites, but use the entire valid pool immediately if all are occupied.
+	const auto nearby = std::partition(candidates.begin(), candidates.end(), [&](Point site) {
+		return std::none_of(scenePlayers.begin(), scenePlayers.end(), [&](const auto& entry) {
+			return entry.first != id && playerMetadatas->at(entry.first)->alive &&
+				glm::distance(site, entry.second.currentPos) < rivalDistance;
+		});
+	});
+	if (nearby != candidates.begin()) candidates.erase(nearby, candidates.end());
+
+	std::shuffle(candidates.begin(), candidates.end(), respawnRandom);
+	Point safest = candidates.front();
+	float bestClearance = -1;
+	for (const auto& site : candidates) {
+		float clearance = std::numeric_limits<float>::infinity();
+		for (const auto& shot : skills) {
+			if (shot.ownerId == id) continue;
+			const Point offset = site + Point(0, 3, 0) - shot.currentPos;
+			const float remaining = std::max(0.f, shot.range - glm::distance(shot.initPos, shot.currentPos));
+			const float along = glm::clamp(glm::dot(offset, shot.direction), 0.f, remaining);
+			const float distance = shot.isMeteor ? glm::length(glm::vec2(offset.x, offset.z))
+				: glm::length(offset - along * shot.direction);
+			clearance = std::min(clearance, distance);
+		}
+		if (clearance > bestClearance) {
+			safest = site;
+			bestClearance = clearance;
+			if (clearance >= METEOR_RADIUS + 2.f) break;
+		}
+	}
+	return safest;
+}
+
 void ServerScene::handlePlayerRespawn(unsigned int client_id)
 {
-
-	unordered_map<unsigned int, PlayerMetadata*>::iterator s_it = playerMetadatas->find(client_id);
-	PlayerMetadata* player_data = s_it->second;
-
-	player_data->alive = true;
-	ScenePlayer &player = scenePlayers[client_id];
-  // rand () % range - negative portion
-  // e.g rand() % 20 - 10 -> -10 to 10
-  // x: -9 to 164
-  // z: -28 to 83
-	float x = rand() % 173 - 9;
-	float z = rand() % 111 - 28;
-	glm::vec3 loc = glm::vec3(x, 0.0f, z);
-  glm::vec3 target;
-  float length = std::numeric_limits<float>::infinity();
-  //spawn_loc is defined in ServerScene
-  for(glm::vec3 temp_loc : spawn_loc){
-    float temp_len = glm::length(loc - temp_loc);
-    if (temp_len < length){
-      length = temp_len;
-      target = temp_loc;
-    }
-  }
-  if (isPractice()) target = spawn_loc[client_id];
-  if (isArena()) {
-	  float clearance = -1;
-	  for (const auto& spawnPoint : spawn_loc) {
-		  if (!navigation.walkable(spawnPoint)) continue;
-		  float nearest = std::numeric_limits<float>::infinity();
-		  for (const auto& entry : scenePlayers) {
-			  if (entry.first == client_id || !playerMetadatas->at(entry.first)->alive) continue;
-			  nearest = std::min(nearest, glm::distance(spawnPoint, entry.second.currentPos));
-		  }
-		  for (const auto& shot : skills) {
-			  if (shot.ownerId == client_id) continue;
-			  const Point offset = spawnPoint + Point(0, 3, 0) - shot.currentPos;
-			  const float along = glm::clamp(glm::dot(offset, shot.direction), 0.0f, shot.range);
-			  nearest = std::min(nearest, glm::length(offset - along * shot.direction));
-		  }
-		  if (nearest > clearance) {
-			  target = spawnPoint;
-			  clearance = nearest;
-		  }
-	  }
-  }
-  player.playerRoot->translation = glm::translate(glm::mat4(1.0f), target);
-  player.currentPos = target;
-  player.setDestination(target);
-  // todo: no animation for spawn?
-  player.animationMode = spawn;
-
-  setSpawnShield(player, true);
-
-
-
+	auto& metadata = *playerMetadatas->at(client_id);
+	if (metadata.alive) return;
+	auto& player = scenePlayers.at(client_id);
+	const Point target = chooseRespawn(client_id);
+	metadata.alive = true;
+	player.playerRoot->translation = glm::translate(glm::mat4(1.0f), target);
+	player.currentPos = target;
+	player.setDestination(target);
+	player.playerRoot->update();
+	player.animationMode = spawn;
+	setSpawnShield(player, true);
 }
 
 

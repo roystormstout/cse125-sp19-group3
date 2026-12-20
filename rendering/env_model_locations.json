@@ -1077,9 +1077,9 @@
     {
       "model_id": 102,
       "translate": [
-        36,
+        43,
         0,
-        69
+        64.5
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1087,9 +1087,9 @@
     {
       "model_id": 102,
       "translate": [
-        48,
+        58.5,
         0,
-        69
+        71
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1097,9 +1097,9 @@
     {
       "model_id": 102,
       "translate": [
-        60,
+        63.5,
         0,
-        69
+        70
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1107,9 +1107,9 @@
     {
       "model_id": 102,
       "translate": [
-        72,
+        96.5,
         0,
-        69
+        67.5
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1117,69 +1117,9 @@
     {
       "model_id": 102,
       "translate": [
-        76.5,
+        106.5,
         0,
-        69
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        81,
-        0,
-        69
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        85.5,
-        0,
-        69
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        90,
-        0,
-        69
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        94.5,
-        0,
-        69
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        99,
-        0,
-        69
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        103.5,
-        0,
-        69
+        72
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1387,17 +1327,12 @@
       "rotate": 90,
       "scale": 0.035
     },
-
-
-
-
-
     {
       "model_id": 107,
       "translate": [
-        145,
+        43,
         0,
-        68
+        42
       ],
       "rotate": 0,
       "scale": 0.05
@@ -1405,23 +1340,9 @@
     {
       "model_id": 107,
       "translate": [
-        145,
+        69.5,
         0,
-        54
-      ],
-      "rotate": 0,
-      "scale": 0.05
-    },
-
-
-
-
-    {
-      "model_id": 107,
-      "translate": [
-        131,
-        0,
-        68
+        25
       ],
       "rotate": 0,
       "scale": 0.05
@@ -1429,23 +1350,9 @@
     {
       "model_id": 107,
       "translate": [
-        131,
+        91,
         0,
-        54
-      ],
-      "rotate": 0,
-      "scale": 0.05
-    },
-
-
-
-
-    {
-      "model_id": 107,
-      "translate": [
-        117,
-        0,
-        68
+        17.5
       ],
       "rotate": 0,
       "scale": 0.05
@@ -1453,9 +1360,9 @@
     {
       "model_id": 107,
       "translate": [
-        117,
+        97,
         0,
-        54
+        42.5
       ],
       "rotate": 0,
       "scale": 0.05
@@ -1463,23 +1370,9 @@
     {
       "model_id": 107,
       "translate": [
-        117,
+        74,
         0,
-        40
-      ],
-      "rotate": 0,
-      "scale": 0.05
-    },
-
-
-
-
-    {
-      "model_id": 107,
-      "translate": [
-        103,
-        0,
-        54
+        45.5
       ],
       "rotate": 0,
       "scale": 0.05
@@ -1487,9 +1380,9 @@
     {
       "model_id": 107,
       "translate": [
-        103,
+        120.5,
         0,
-        54
+        23
       ],
       "rotate": 0,
       "scale": 0.05
@@ -1497,72 +1390,9 @@
     {
       "model_id": 107,
       "translate": [
-        103,
+        129,
         0,
-        40
-      ],
-      "rotate": 0,
-      "scale": 0.05
-    },
-
-
-
-    {
-      "model_id": 107,
-      "translate": [
-        89,
-        0,
-        40
-      ],
-      "rotate": 0,
-      "scale": 0.05
-    },
-    {
-      "model_id": 107,
-      "translate": [
-        89,
-        0,
-        26
-      ],
-      "rotate": 0,
-      "scale": 0.05
-    },
-    {
-      "model_id": 107,
-      "translate": [
-        75,
-        0,
-        40
-      ],
-      "rotate": 0,
-      "scale": 0.05
-    },
-    {
-      "model_id": 107,
-      "translate": [
-        75,
-        0,
-        26
-      ],
-      "rotate": 0,
-      "scale": 0.05
-    },
-    {
-      "model_id": 107,
-      "translate": [
-        61,
-        0,
-        26
-      ],
-      "rotate": 0,
-      "scale": 0.05
-    },
-    {
-      "model_id": 107,
-      "translate": [
-        61,
-        0,
-        12
+        58
       ],
       "rotate": 0,
       "scale": 0.05
@@ -1587,9 +1417,9 @@
     {
       "model_id": 102,
       "translate": [
-        95,
+        100.5,
         0,
-        -5
+        -6
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1597,9 +1427,9 @@
     {
       "model_id": 102,
       "translate": [
-        99.5,
+        111,
         0,
-        -5
+        6.5
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1607,9 +1437,9 @@
     {
       "model_id": 102,
       "translate": [
-        104,
+        116,
         0,
-        -5
+        5.5
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1617,9 +1447,9 @@
     {
       "model_id": 102,
       "translate": [
-        108.5,
+        125.5,
         0,
-        5
+        -8
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1627,69 +1457,9 @@
     {
       "model_id": 102,
       "translate": [
-        113,
+        142,
         0,
-        5
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        117.5,
-        0,
-        5
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        122,
-        0,
-        5
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        126.5,
-        0,
-        -5
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        131,
-        0,
-        -5
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        135.5,
-        0,
-        -5
-      ],
-      "rotate": 0,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        140,
-        0,
-        -5
+        -3.5
       ],
       "rotate": 0,
       "scale": 0.055
@@ -1700,9 +1470,9 @@
     {
       "model_id": 102,
       "translate": [
-        144,
+        148.5,
         0,
-        -2
+        9
       ],
       "rotate": -90,
       "scale": 0.055
@@ -1710,9 +1480,9 @@
     {
       "model_id": 102,
       "translate": [
-        144,
+        132,
         0,
-        2.5
+        18.5
       ],
       "rotate": -90,
       "scale": 0.055
@@ -1720,9 +1490,9 @@
     {
       "model_id": 102,
       "translate": [
-        144,
+        133,
         0,
-        7
+        23.5
       ],
       "rotate": -90,
       "scale": 0.055
@@ -1730,9 +1500,9 @@
     {
       "model_id": 102,
       "translate": [
-        144,
+        146,
         0,
-        11.5
+        36
       ],
       "rotate": -90,
       "scale": 0.055
@@ -1740,89 +1510,12 @@
     {
       "model_id": 102,
       "translate": [
-        134,
+        138.5,
         0,
-        16
-      ],
-      "rotate": -90,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        134,
-        0,
-        20.5
-      ],
-      "rotate": -90,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        134,
-        0,
-        25
-      ],
-      "rotate": -90,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        134,
-        0,
-        29.5
-      ],
-      "rotate": -90,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        144,
-        0,
-        34
-      ],
-      "rotate": -90,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        144,
-        0,
-        38.5
-      ],
-      "rotate": -90,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        144,
-        0,
-        43
-      ],
-      "rotate": -90,
-      "scale": 0.055
-    },
-    {
-      "model_id": 102,
-      "translate": [
-        144,
-        0,
-        47.5
+        49
       ],
       "rotate": -90,
       "scale": 0.055
     }
-
-
-
-
-
-
-
   ]
 }

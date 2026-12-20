@@ -46,6 +46,7 @@ public:
 	vector<Mesh> meshes;
 	string directory;
 	bool isAnimated;
+	GLint outlineId = 0;
 	int curr_mode = idle;
 	bool isPlayingActiveAnimation = false;
 	int movementMode = idle;

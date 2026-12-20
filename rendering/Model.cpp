@@ -36,15 +36,26 @@ void Model::draw(Shader * shader, const glm::mat4 &parentMtx, const glm::mat4 &v
 		const float glow = (curr_mode == skill_1 || curr_mode == skill_2) ?
 			glm::clamp(1.0f - age / 0.22f, 0.0f, 1.0f) : 0;
 		shader->setFloat("castGlow", glow);
-	}
-
-	if (isAnimated) {
 		for (const auto& bone : m_BoneInfo)
 			shader->setMat4(bone.BoneLocation, bone.FinalTransformation);
 	}
 
-	for (unsigned int i = 0; i < meshes.size(); i++)
-		meshes[i].draw(shader, viewProjMtx, textureId);
+	if (outlineId) {
+		glEnable(GL_STENCIL_TEST);
+		glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+		glStencilFunc(GL_ALWAYS, outlineId, 0xff);
+	}
+	for (auto& mesh : meshes) mesh.draw(shader, viewProjMtx, textureId);
+
+	if (outlineId) {
+		// Only draw the four one-pixel offsets outside this fighter's visible silhouette.
+		// Replacing stencil on success also keeps translucent outlines from stacking.
+		glStencilFunc(GL_NOTEQUAL, outlineId, 0xff);
+		shader->setBool("outlinePass", true);
+		for (auto& mesh : meshes) mesh.draw(shader, viewProjMtx, textureId, 4);
+		shader->setBool("outlinePass", false);
+		glDisable(GL_STENCIL_TEST);
+	}
 }
 
 float Model::clipSeconds(int mode) const {
