@@ -1,7 +1,11 @@
 #version 330 core
 
 in vec3 fragPosition;
+in vec2 moteUV;
+flat in float moteLight;
 out vec4 finalColor;
+uniform float ambientTime;
+uniform bool motes;
 uniform sampler2D groundMask;
 uniform vec2 feet[4];
 uniform vec4 spellLight[4];
@@ -22,7 +26,21 @@ float line(float d, float width) {
     return 1.0 - smoothstep(width, width + max(.04, fwidth(d)), abs(d));
 }
 
+float mistNoise(vec2 p) {
+    vec2 cell = floor(p);
+    vec2 t = smoothstep(vec2(0), vec2(1), fract(p));
+    return mix(mix(grain(cell), grain(cell + vec2(1,0)), t.x),
+               mix(grain(cell + vec2(0,1)), grain(cell + vec2(1,1)), t.x), t.y);
+}
+
 void main() {
+    if (motes) {
+        vec2 uv = abs(moteUV);
+        float core = 1.0-smoothstep(.12,.21,max(uv.x,uv.y));
+        float halo = max(0.0, 1.0-length(uv));
+        finalColor = vec4(vec3(.42,.78,.92), moteLight * (.78*core + .23*halo*halo));
+        return;
+    }
     vec2 world = fragPosition.xz;
     vec2 p = world - vec2(82.0, 33.0);
     vec2 q = abs(p);
@@ -89,8 +107,19 @@ void main() {
     float damp = smoothstep(14.0, 33.0, r) * (1.0-path);
     stone = mix(stone, vec3(.115,.207,.188), damp * smoothstep(1.0,1.29,moss) * (.9-.52*smoothstep(0.0,.32,seam)));
     stone *= 1.0 - .67*mask.r;
-    stone += vec3(.30,.14,.05)*mask.g;
+    if (mask.g > .0) {
+        float flicker = .96 + .16*sin(ambientTime*2.4 + world.x*.55) + .09*sin(ambientTime*4.7 + world.y);
+        stone += vec3(.30,.14,.05)*mask.g*flicker;
+    }
     stone *= 1.0 - .27*smoothstep(22.0,56.0,length(world-focus));
+    // Low, wind-swept fog behind all combat cues; keep the compass clear.
+    if (r > 13.0) {
+        vec2 drift = floor(world*4.0)*.25 - vec2(.94,.19)*ambientTime;
+        float vapor = mistNoise(drift*vec2(.064,.21));
+        vapor += .38*mistNoise((drift + vec2(.32,.07)*ambientTime)*vec2(.15,.43));
+        float fog = smoothstep(.68,1.21,vapor) * smoothstep(13.0,35.0,r);
+        stone += vec3(.065,.107,.139) * fog * (1.0-.55*mask.r);
+    }
     if (hill) {
         vec2 corner = min(world-hillBounds.xy, hillBounds.zw-world);
         float d = min(corner.x,corner.y);

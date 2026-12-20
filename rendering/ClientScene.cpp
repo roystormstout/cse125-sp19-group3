@@ -664,6 +664,7 @@ void ClientScene::renderKillPhase(GLFWwindow* window) {
 	animationShader->setVec2("pixelStep", 2.0f / width, 2.0f / height);
 	staticShader->use();
 	staticShader->setVec3("cameraPosition", camera->cam_pos);
+	staticShader->setFloat("ambientTime", float(now));
 	staticShader->setVec3("focusPosition", focus + Point(0, 3, 0));
 	staticShader->setBool("trackPlayer", tracking);
 
@@ -673,6 +674,7 @@ void ClientScene::renderKillPhase(GLFWwindow* window) {
 	}
 
 	courtyardShader->use();
+	courtyardShader->setFloat("ambientTime", float(now));
 	courtyardShader->setVec2("focus", focus.x, focus.z);
 	courtyardShader->setVec3("impact", meteorCenter.x, meteorCenter.z,
 		glm::clamp(float((impactUntil-now) / 0.24), 0.0f, 1.0f));
@@ -696,6 +698,15 @@ void ClientScene::renderKillPhase(GLFWwindow* window) {
 	glBindTexture(GL_TEXTURE_2D, groundMask);
 	glBindVertexArray(groundVAO);
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	// Depth-test the motes against scenery without obscuring fighters or shots.
+	courtyardShader->setBool("motes", true);
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+	glDepthMask(GL_FALSE);
+	glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, 40);
+	glDepthMask(GL_TRUE);
+	glDisable(GL_BLEND);
+	courtyardShader->setBool("motes", false);
 	glBindVertexArray(0);
 
 	// players
