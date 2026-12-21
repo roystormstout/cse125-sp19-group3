@@ -856,7 +856,8 @@ void ClientScene::display_callback(GLFWwindow* window)
 	glViewport(0, 0, width, height);
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
 
-	if (game->currPhase == ClientStatus::LOBBY) renderLobbyPhase(window);
+	if (game->currPhase == LOBBY || game->currPhase == LOST ||
+		game->currPhase == ROUND_WAIT || game->currPhase == SHOP_WAIT) renderLobbyPhase(window);
 	else if (game->currPhase == ClientStatus::KILL) renderKillPhase(window);
 	else if (game->currPhase == ClientStatus::PREPARE) renderPreparePhase(window);
 	else if (game->currPhase == ClientStatus::FINAL) renderFinalPhase(window);
@@ -871,7 +872,19 @@ void ClientScene::key_callback(GLFWwindow* window, int key, int scancode, int ac
 	}
 	const bool arrowKey = key == GLFW_KEY_LEFT || key == GLFW_KEY_RIGHT || key == GLFW_KEY_UP || key == GLFW_KEY_DOWN;
 	if (action != GLFW_PRESS && !(arrowKey && action == GLFW_REPEAT)) return;
+	if (game->currPhase == LOST && game->canRejoin && key == GLFW_KEY_ENTER) {
+		game->exitCode = 45;
+		glfwSetWindowShouldClose(window, true);
+		return;
+	}
 	if (game->currPhase == LOBBY) {
+		if (game->inRoom()) {
+			if (key == GLFW_KEY_ESCAPE) game->lobbyAction(UNREADY);
+			if (key == GLFW_KEY_SPACE) game->lobbyAction(START_GAME_INFO);
+			if (key == GLFW_KEY_L) glfwSetWindowShouldClose(window, true);
+			return;
+		}
+		if (game->pending) return;
 		if (game->previewing) {
 			if (key == GLFW_KEY_ESCAPE) game->previewing = false;
 			if (key == GLFW_KEY_SPACE) game->confirmClass = true;
@@ -880,16 +893,15 @@ void ClientScene::key_callback(GLFWwindow* window, int key, int scancode, int ac
 		if (key == GLFW_KEY_TAB) game->toggleNameFocus = true;
 		if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) game->confirmClass = true;
 		if (!game->editingName && (key == GLFW_KEY_LEFT || key == GLFW_KEY_RIGHT)) {
-			const int step = key == GLFW_KEY_RIGHT ? 1 : 3;
-			game->lobbyClass = static_cast<ArcheType>(MAGE + (game->lobbyClass - MAGE + step) % 4);
+			game->stepClass(key == GLFW_KEY_RIGHT ? 1 : -1);
 		}
 		return;
 	}
-	if (isLocalMatch() && game->currPhase == SUMMARY && key == GLFW_KEY_ESCAPE) {
+	if ((game->currPhase == SUMMARY || game->currPhase == LOST) && key == GLFW_KEY_ESCAPE) {
 		glfwSetWindowShouldClose(window, true);
 		return;
 	}
-	if (isLocalMatch() && game->currPhase == PREPARE) {
+	if (game->currPhase == PREPARE) {
 		if (key == GLFW_KEY_TAB) guiStatuses.currPrepareLayout = 1 - guiStatuses.currPrepareLayout;
 		if (key == GLFW_KEY_SPACE) game->prepareTimer = nanoseconds::zero();
 		return;
@@ -1309,7 +1321,7 @@ void ClientScene::handleServerTickPacket(ServerInputPacket& packet) {
 		data += sizeof(PracticeShot);
 	}
 	if (isArena()) {
-		for (unsigned id = firstRival(); id < ARENA_SIZE; ++id) {
+		for (unsigned id = 0; id < ARENA_SIZE; ++id) {
 			memcpy(&arenaAttack[id], data, sizeof(ArenaTell));
 			data += sizeof(ArenaTell);
 		}

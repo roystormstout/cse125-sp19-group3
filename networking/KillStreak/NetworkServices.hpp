@@ -6,6 +6,7 @@
 class NetworkServices
 {
 public:
+	static void configure(SOCKET socket);
 	static int sendMessage(SOCKET curSocket, const char* message, int messageSize);
 	static int receiveMessage(SOCKET curSocket, char * buffer, int bufSize);
 };

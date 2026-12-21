@@ -18,6 +18,7 @@ GLFWwindow * window = 0;
 ClientGame::ClientGame(string host, string port, int char_select_time) 
 {
 	this->char_select_time = char_select_time;
+	address = host + ":" + port;
 
 	leaderBoard   = new LeaderBoard();
 	network		  = new ClientNetwork(host.c_str(), port.c_str());
@@ -121,30 +122,18 @@ void ClientGame::listenToServer(void* arg)
 			lock_guard<mutex> lock(game.queueLock);
 			game.serverPackets.push(std::move(packet));
 		}
-		game.packetReady.notify_one();
 	}
 	{
 		lock_guard<mutex> lock(game.queueLock);
 		game.disconnected = true;
 	}
-	game.packetReady.notify_one();
 }
 
-std::unique_ptr<ServerInputPacket> ClientGame::waitForPhase(ServerPacketType expected)
+void ClientGame::connectionLost()
 {
-	unique_lock<mutex> lock(queueLock);
-	for (;;) {
-		packetReady.wait(lock, [this] { return disconnected || !serverPackets.empty(); });
-		if (serverPackets.empty()) {
-			logger()->error("Server disconnected while waiting for a phase change");
-			exit(EXIT_FAILURE);
-		}
-		auto packet = std::move(serverPackets.front());
-		serverPackets.pop();
-		if (packet->packetType == expected ||
-			(expected == START_PREP_PHASE && packet->packetType == START_END_GAME_PHASE))
-			return packet;
-	}
+	logger()->error("Lost connection to {}", address);
+	currPhase = LOST;
+	setup_callbacks(currPhase);
 }
 
 
@@ -166,66 +155,42 @@ int ClientGame::join_game()
 	ClientInputPacket init_packet = createInitPacket();
 	int iResult = network->sendToServer(init_packet);
 
-	// error?
 	if (iResult != sizeof(ClientInputPacket))
 	{
 		log->error("Failure sending packet, only sent {} of {} bytes", iResult, sizeof(ClientInputPacket));
-		return 0;
-	} 
-	if (iResult == SOCKET_ERROR)
-	{
-		log->error("Send failed with error: {}", WSAGetLastError());
-		WSACleanup();
+		fprintf(stderr, "Could not contact the lobby at %s.\n", address.c_str());
 		return 0;
 	}
 
 
 	// block until receive servers welcome package (telling us we're accepted and in lobby)
+	const DWORD timeout = 10000;
+	setsockopt(network->ConnectSocket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
 	auto packet = network->receivePacket();
+	const DWORD infinite = 0;
+	setsockopt(network->ConnectSocket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&infinite), sizeof(infinite));
 	if (!packet)									// error 
 	{
 		log->error("Error receiving servers initialization packet");
+		fprintf(stderr, "No lobby response from %s. Check the address and game version.\n", address.c_str());
 		return 0;
 	}
 
-	// a little bit hardcoded imo but ok
-	if (packet->packetType != WELCOME)			// not welcome packet
-	{
-		log->error("Invalid initialization packet sent from server");
+	if (packet->packetType == ROOM_FULL) {
+		fprintf(stderr, "Lobby full or match already started. Join the next match.\n");
 		return 0;
 	}
-
-
-	/* 
-	CLIENT JOINED LOBBY ************************************************
-		--> Block on recv() until server sends confirmation that all players joined 
-			and its starting character selection 
-	*/
-	log->info("Received servers welcome packet, waiting in lobby for all players to join...");
-	
-	// block until server sends Character selection packet
-	auto char_select_packet = network->receivePacket();
-	if (!char_select_packet || char_select_packet->packetType != CHAR_SELECT_PHASE) {
-		log->error("Expected character selection after joining the lobby");
+	if (packet->packetType != WELCOME || packet->size != sizeof(client_id)) {
+		fprintf(stderr, "Incompatible lobby. Use the same game build as the host.\n");
 		return 0;
 	}
-	log->info("received character selection packet from server");
-
-	return 1;
-}
-
-int ClientGame::waitingInitScene() {
-	auto log = logger();
-
-	auto initScenePacket = network->receivePacket();
-	if (!initScenePacket || initScenePacket->packetType != INIT_SCENE) {
-		log->error("Expected the initial scene from the server");
+	memcpy(&client_id, packet->data, sizeof(client_id));
+	if (client_id < 0 || client_id >= GAME_SIZE) {
+		log->error("Invalid lobby slot");
 		return 0;
 	}
-	handleServerInputPacket(*initScenePacket);
 	if (_beginthread(listenToServer, 0, this) == static_cast<uintptr_t>(-1)) {
 		log->error("Could not start the server listener");
-		closesocket(network->ConnectSocket);
 		return 0;
 	}
 	return 1;
@@ -244,17 +209,18 @@ void ClientGame::endKillPhase()
 	int iResult = network->sendToServer(endKillPacket);
 	if (iResult != sizeof(endKillPacket))
 	{
-		logger()->error("Error sending to server; closing connection");
-		closesocket(network->ConnectSocket);
+		connectionLost();
 		return;
 	}
 	
 	Window_static::playTimeup();
+	currPhase = ROUND_WAIT;
+}
 
-	const auto packet = waitForPhase(START_PREP_PHASE);
-	const bool finished = packet->packetType == START_END_GAME_PHASE;
+void ClientGame::finishRound(ServerInputPacket& packet) {
+	const bool finished = packet.packetType == START_END_GAME_PHASE;
 	const int completedRound = round_number;
-	char* data = packet->data;
+	char* data = packet.data;
 	if (!finished) {
 		memcpy(&round_number, data, sizeof(round_number));
 		data += sizeof(round_number);
@@ -357,13 +323,14 @@ void ClientGame::endPrepPhase()
 	int iResult = network->sendToServer(endPrepPacket);
 	if (iResult != sizeof(endPrepPacket))
 	{
-		logger()->error("Error sending to server; closing connection");
-		closesocket(network->ConnectSocket);
+		connectionLost();
 		return;
 	}
-	
-	const auto packet = waitForPhase(START_KILL_PHASE);
-	Serialization::deserializeLeaderBoard(packet->data, leaderBoard, killstreak_data);
+	currPhase = SHOP_WAIT;
+}
+
+void ClientGame::beginRound(ServerInputPacket& packet) {
+	Serialization::deserializeLeaderBoard(packet.data, leaderBoard, killstreak_data);
 
 	// reset scene 
 	Window_static::scene->resetPreKillPhase();
@@ -380,38 +347,19 @@ void ClientGame::endPrepPhase()
 }
 
 
-/*
-	After character selection wait for server to inititate game info scene. 
-	Display associated data for player and wait for server to send end of game 
-	info packet.
-*/
-void ClientGame::gameInfoScene()
-{
-
-	// block until server initiates start game info scene
-	const auto packet = network->receivePacket();
-	if (!packet || packet->packetType != GAME_INFO_PHASE) {
-		logger()->error("Expected game information after class selection");
-		exit(EXIT_FAILURE);
+void ClientGame::stepClass(int direction) {
+	for (int i = 0; i < ARENA_SIZE; ++i) {
+		lobbyClass = static_cast<ArcheType>(MAGE + (lobbyClass - MAGE + direction + ARENA_SIZE) % ARENA_SIZE);
+		if (!taken(lobbyClass)) break;
 	}
+}
 
-	logger()->info("Starting game info scene!");
-
-	glfwSetCharCallback(window, nullptr);
-	glfwSetKeyCallback(window, nullptr);
-	const auto deadline = Clock::now() + chrono::seconds(15);
-	while (!isLocalMatch() && Clock::now() < deadline) {
-		const int seconds = 1 + chrono::duration_cast<chrono::seconds>(deadline - Clock::now()).count();
-		Window_static::scene->renderSkillInfo(window, seconds);
-		if (glfwWindowShouldClose(window)) exit(EXIT_SUCCESS);
-		Sleep(16);
-	}
-
-
-	if (network->sendToServer(createGameInfoPacket()) != sizeof(ClientInputPacket)) {
-		logger()->error("Could not confirm game information");
-		exit(EXIT_FAILURE);
-	}
+void ClientGame::lobbyAction(InputType type) {
+	if (pending || currPhase != LOBBY) return;
+	if (type == START_GAME_INFO && !canStart()) return;
+	pending = true;
+	if (network->sendToServer(createClientInputPacket(type, NULL_POINT, -1)) != sizeof(ClientInputPacket))
+		connectionLost();
 }
 
 
@@ -422,20 +370,6 @@ int ClientGame::switchPhase() {
 	auto log = logger();
 	switch (currPhase)
 	{
-		case LOBBY: 
-
-			// wait for game_info to start & end
-			gameInfoScene();
-
-			// launch thread to listen for incoming packets
-			if (waitingInitScene() == 0)
-				return 0;
-
-			currPhase = KILL;
-			std::chrono::seconds secKill0(KILLPHASE_TIME);
-			prepareTimer = nanoseconds(secKill0);
-			break;
-
 		// kill phase over --> request to start prep phase
 		case KILL: endKillPhase(); break;
 
@@ -468,12 +402,9 @@ void ClientGame::run() {
 	if (!iResult)
 	{
 		log->error("Closing connection");
-		closesocket(network->ConnectSocket);
-		return;
+		network->closeSocket();
+		exit(EXIT_FAILURE);
 	}
-
-	// GAME STARTING ******************************************************
-	// This part will run after all players have selected their characters!
 
 	// Create the GLFW window
 	window = Window_static::create_window();
@@ -492,38 +423,32 @@ void ClientGame::run() {
 	log->info("Lobby ready");
 	if (spectating() || replayClass != NONE) {
 		lobbyClass = spectating() ? MAGE : replayClass;
-		if (sendCharacterSelection(spectating() ? "Ember" : "Player", lobbyClass) != 1 || !switchPhase()) {
-			log->error("Could not start local match");
-			exit(EXIT_FAILURE);
-		}
+		sendCharacterSelection(spectating() ? "Ember" : "Player", lobbyClass);
 	}
 
 	// Loop while GLFW window should stay open
 	while (!glfwWindowShouldClose(window))
 	{
+		const auto start = Clock::now();
+		ServerInputQueue inputPackets;
+		bool closed;
+		{
+			lock_guard<mutex> lock(queueLock);
+			closed = disconnected;
+			inputPackets.swap(serverPackets);
+		}
+		while (!inputPackets.empty()) {
+			handleServerInputPacket(*inputPackets.front());
+			inputPackets.pop();
+		}
+		if (closed && currPhase != FINAL && currPhase != SUMMARY && currPhase != LOST)
+			connectionLost();
 		// Lobby Phase
-		if (currPhase == ClientStatus::LOBBY) {
+		if (currPhase == LOBBY || currPhase == ROUND_WAIT || currPhase == SHOP_WAIT || currPhase == LOST) {
 			Window_static::display_callback(window);
 		}
 		else if (currPhase == ClientStatus::KILL) {
 
-			// Kill Phase
-			auto start = Clock::now();
-			
-			ServerInputQueue inputPackets;
-			{
-				lock_guard<mutex> lock(queueLock);
-				if (disconnected && serverPackets.empty()) {
-					log->error("Lost the server connection during combat");
-					exitCode = EXIT_FAILURE;
-					break;
-				}
-				inputPackets.swap(serverPackets);
-			}
-			while (!inputPackets.empty()) {
-				handleServerInputPacket(*inputPackets.front());
-				inputPackets.pop();
-			}
 			// Main render display callback. Rendering of objects is done here.
 			Window_static::display_callback(window);
 			// Idle callback. Updating objects, etc. can be done here.
@@ -581,7 +506,6 @@ void ClientGame::run() {
 		}
 		else {
 			// Prepare Phase
-			auto start = Clock::now();
 			Window_static::display_callback(window);
 			auto end = Clock::now();
 			nanoseconds elapsed = chrono::duration_cast<nanoseconds>(end - start);
@@ -606,42 +530,13 @@ void ClientGame::run() {
 	
 }
 
-int ClientGame::sendCharacterSelection(string username, ArcheType character) {
-	auto log = logger();
-	int iResult = 0;				// return value
-
-	log->info("Sending character selection to server: Username {}, ArcheType {}", username, character);
-
-	// create character selection packet & send to server
-	ClientSelectionPacket selection_packet{CHAR_SELECT, {}, character};
-	if (username.size() >= sizeof(selection_packet.username)) {
-		log->error("Player name exceeds the character selection limit");
-		return -1;
-	}
-	memcpy(selection_packet.username, username.data(), username.size());
-	iResult = network->sendToServer(selection_packet);	// send
-
-																// error?
-	if (iResult != sizeof(ClientSelectionPacket))
-	{
-		log->error("Failure sending packet, only sent {} of {} bytes", iResult, sizeof(ClientSelectionPacket));
-		network->closeSocket();
-		return -1;
-	}
-
-	auto char_select_packet = network->receivePacket();
-	if (!char_select_packet) {
-		log->error("Disconnected during character selection");
-		return -1;
-	}
-	int sz = char_select_packet->size;
-
-	if (sz == 1) {
-		Window_static::initialize_skills(character);
-		return 1; 
-	}
-
-	return 0;
+void ClientGame::sendCharacterSelection(const string& username, ArcheType character) {
+	if (pending || currPhase != LOBBY || username.empty() || username.size() >= USERNAME_BYTES) return;
+	auto packet = createClientInputPacket(CHAR_SELECT, NULL_POINT, character);
+	packet.size = int(username.size());
+	memcpy(packet.data, username.data(), packet.size);
+	pending = true;
+	if (network->sendToServer(packet) != sizeof(packet)) connectionLost();
 }
 
 ClientInputPacket ClientGame::createClientInputPacket(InputType type, Point finalLocation, int skill_id)
@@ -668,11 +563,7 @@ ClientInputPacket ClientGame::createEndKillPhasePacket()
 }
 
 ClientInputPacket ClientGame::createInitPacket() {
-	return createClientInputPacket(INIT_CONN, NULL_POINT, -1);
-}
-
-ClientInputPacket ClientGame::createGameInfoPacket() {
-	return createClientInputPacket(START_GAME_INFO, NULL_POINT, -1);
+	return createClientInputPacket(INIT_CONN, NULL_POINT, PROTOCOL_VERSION);
 }
 
 /*
@@ -680,14 +571,62 @@ ClientInputPacket ClientGame::createGameInfoPacket() {
 	packet accordingly.
 */
 void ClientGame::handleServerInputPacket(ServerInputPacket& packet) {
+	const auto previous = currPhase;
 	switch (packet.packetType) {
+	case ROOM_STATE:
+		if (packet.size != sizeof(lobby)) {
+			connectionLost();
+			return;
+		}
+		{
+			const int previousHost = lobby.host;
+			memcpy(&lobby, packet.data, sizeof(lobby));
+			if (previousHost >= 0 && previousHost != client_id && lobby.host == client_id)
+				promoted = true;
+			if (!inRoom() && !previewing && taken(lobbyClass)) stepClass(1);
+		}
+		pending = false;
+		break;
+	case CLASS_TAKEN:
+		pending = false;
+		previewing = false;
+		break;
 	case INIT_SCENE:
+		if (!inRoom()) {
+			connectionLost();
+			return;
+		}
+		lobbyClass = lobby.slots[client_id].type;
+		Window_static::initialize_skills(lobbyClass);
 		client_id = Window_static::scene->handleInitScenePacket(packet.data);
+		currPhase = KILL;
+		prepareTimer = chrono::seconds(KILLPHASE_TIME);
+		break;
+	case BOT_TAKEOVER: {
+		unsigned id;
+		if (packet.size != sizeof(id)) break;
+		memcpy(&id, packet.data, sizeof(id));
+		if (id < Window_static::scene->usernames.size()) {
+			lobby.slots[id].connected = false;
+			Window_static::scene->usernames[id] = string("AI ") + lobby.slots[id].name;
+		}
+		break;
+	}
+	case START_PREP_PHASE:
+	case START_END_GAME_PHASE:
+		finishRound(packet);
+		break;
+	case START_KILL_PHASE:
+		beginRound(packet);
 		break;
 	case UPDATE_SCENE_GRAPH:
-		Window_static::scene->handleServerTickPacket(packet);
+		if (currPhase == KILL) Window_static::scene->handleServerTickPacket(packet);
 		break;
 	default:
 		break;
+	}
+	if (previous != currPhase) {
+		setup_callbacks(currPhase);
+		Window_static::resetGUIStatus();
 	}
 }

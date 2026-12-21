@@ -15,10 +15,20 @@ Double-click `run-local.cmd` to face three AI rivals. Choose a class, press **En
 
 **Controls:** Right-click to move, **S** to stop, **Q/W/E/R** for skills. Left-click to cast or **Esc** to cancel. Press **F1** for help.
 
+## Play with friends
+
+Use the same build on a trusted LAN or private VPN. The game uses TCP port `6666` by default. Don't expose the server directly to the public internet.
+
+1. **Host:** Run `.\run-local.cmd host` and enter your PC's LAN or VPN IPv4 address. Keep the server console open. Copy the address from the lobby.
+2. **Friends:** Run `.\run-local.cmd join` and enter the shared address, for example `192.168.1.20:6666`.
+3. Choose a class, press **Enter**, then **Space** to ready up. Once everyone is ready, the host presses **Space** again. AI fills open seats.
+
+Leaving the lobby frees your class and transfers leadership if needed. Leaving a match hands your fighter to AI for the rest of the match. Closing the server ends the session.
+
+For a dedicated server, run `.\run-local.cmd server 192.168.1.20:6666` with the server PC's address. The first player to join leads the lobby.
+
 ## Build
 
 The launcher builds on first run. Install Visual Studio with **Desktop development with C++**, a Windows SDK, and NuGet package restore. After source changes, rebuild `rendering\CSE125G3.sln` in **Release x64**.
 
 If OpenGL 3.3 is unavailable, put the x64 Mesa3D `opengl32.dll` and `libgallium_wgl.dll` in `rendering\packages\mesa\x64` and rebuild.
-
-For network play, run `CSE125G3.exe` from `rendering\CSE125G3` using the same build for all players: one `multi` and three `client` instances, or one `server` and four `client` instances.

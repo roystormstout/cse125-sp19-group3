@@ -6,47 +6,13 @@
 #include "logger.hpp"
 #include "ServerNetwork.hpp"
 #include "CoreTypes.hpp"
-#include "../../ServerScene.h"
+#include "../../rendering/ServerScene.h"
+#include "../../rendering/Serialization.h"
 #include <string>
 #include <vector>
-#include <mutex>
 #include <bitset>
-#include <deque>
 
 using namespace std;
-
-/*
-Contains meta data for client passed to client thread.
-*/
-typedef struct {
-
-	// client id
-	unsigned int id;				
-
-	ClientThreadQueue packets;
-	mutex queueLock;
-
-	ClientThreadQueue drain() {
-		ClientThreadQueue batch;
-		lock_guard<mutex> lock(queueLock);
-		packets.swap(batch);
-		return batch;
-	}
-
-	// Server network pointer
-	ServerNetwork* network;
-
-	// pointers to servers maps
-	unordered_map<unsigned int, Skill> *skill_map_ptr;					
-	unordered_map<ArcheType, int> *selected_chars_map_ptr;
-	unordered_map<unsigned int, PlayerMetadata*> *playerMetadatas_ptr;		
-	unordered_map<ArcheType, vector<unsigned int>> *archetype_skillset_ptr;
-
-	// selected character mapping pointer & corresponding lock
-	mutex* char_lock;
-
-
-} client_data;
 
 class ServerGame {
 public:
@@ -54,21 +20,23 @@ public:
 
 	void launch();
 
-	void game_match();
+	bool game_match();
 
 	int updateKillPhase();
 
 	int updatePreparePhase();
-
-	void launch_client_threads();
 
 	int round_number = 1;
 
 protected:
 	double tick_rate;
 
-	deque<client_data> client_data_list;
+	LobbyState lobby;
+	bitset<ARENA_SIZE> humans;
 	bitset<ARENA_SIZE> readyClients;
+	bool sendRoster();
+	void pollPlayers();
+	ClientInputQueue inputs[ARENA_SIZE];
 
 	LeaderBoard* leaderBoard;
   
@@ -83,7 +51,6 @@ protected:
 
 	ServerScene * scene;
 	ServerNetwork* network;					// ptr to servers network
-	mutex* char_select_lock;				// lock for character selection
 
 	void resetValuesPreKillPhase();			// reset values before next kill phase
 	void readMetaDataForSkills();
@@ -95,8 +62,6 @@ protected:
 	ServerInputPacket createStartPrepPhasePacket();
 	ServerInputPacket createStartKillPhasePacket();
 	ServerInputPacket createServerTickPacket();
-	ServerInputPacket createWelcomePacket();
-	ServerInputPacket createCharSelectPacket(char* data, int size);
 	
 	void calculateRoundInvestment(vector<ArcheType> round_winners);
 	void handleClientInputPacket(const ClientInputPacket& packet, int client_id);

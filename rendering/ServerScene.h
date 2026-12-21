@@ -63,6 +63,8 @@ public:
 
 	void resetScene();
 	void addPlayer(unsigned int playerId, ArcheType modelType);
+	bool isBot(unsigned id) const { return bots[id]; }
+	void enableBot(unsigned id) { bots[id] = true; }
 	void update(int roundNumber);
 	ArenaTell attackTell(unsigned id) const;
 	bool meteorLanding(Point& center) const;
@@ -135,6 +137,7 @@ private:
 		int attack = -1;
 	};
 	Rival rivals[ARENA_SIZE];
+	bool bots[ARENA_SIZE]{};
 	float clearShotDistance(Point start, Point direction, float range, float step, bool charge) const;
 	bool avoidThreat(unsigned id);
 	void positionRival(unsigned id, Point target, bool hill, bool protectedTarget);

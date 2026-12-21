@@ -1,57 +1,28 @@
 #pragma once
-#include <string>
-#include <winsock2.h>
-#include <Windows.h>
 #include "NetworkServices.hpp"
 #include "CoreTypes.hpp"
 #include <ws2tcpip.h>
-#include <map>
-#include "../../rendering/Serialization.h"
 
-using namespace std;
-#pragma comment (lib, "Ws2_32.lib")
+#pragma comment(lib, "Ws2_32.lib")
 
-#define DEFAULT_BUFLEN 512 
-
-class ServerNetwork
-{
+// Only the server tick owns sockets. Keep partial TCP frames between polls.
+class ServerNetwork {
+	struct Connection {
+		SOCKET socket = INVALID_SOCKET;
+		ClientInputPacket packet{};
+		int received = 0;
+		ULONGLONG accepted = 0;
+	};
+	Connection peers[ARENA_SIZE];
+	SOCKET listener = INVALID_SOCKET;
 public:
 	ServerNetwork(PCSTR host, PCSTR port);
-	~ServerNetwork(void);
-
-	// send data to all clients
+	~ServerNetwork();
+	void acceptPending(bool lobbyOpen);
+	bool connected(unsigned id) const { return peers[id].socket != INVALID_SOCKET; }
+	bool handshakeExpired(unsigned id) const { return GetTickCount64() - peers[id].accepted > 10000; }
+	void closeClientSocket(unsigned id);
+	bool receivePacket(unsigned id, ClientInputPacket& packet);
+	bool sendToClient(unsigned id, const ServerInputPacket& packet);
 	void broadcastSend(const ServerInputPacket& packet);
-
-	// serialize data & send to one client
-	int sendToClient(unsigned int client_id, const ServerInputPacket& packet);
-
-	// receive incoming data
-	int receiveData(unsigned int client_id, char * recvbuf, size_t packet_size);
-
-	// accept new connections
-	bool acceptNewClient(unsigned int & id);
-
-	// close socket associated with client
-	bool closeClientSocket(unsigned int id);
-
-	// receive incoming data and deserialize into ClientSelectionPacket
-	bool receiveSelectionPacket(unsigned int client_id, ClientSelectionPacket& packet);
-
-	// receive incoming data and deserialize into ClientInputPacket
-	bool receivePacket(unsigned int client_id, ClientInputPacket& packet);
-
-	ServerInputPacket createCharSelectPacket(char* data, int size);
-
-	// Socket to listen for new connections
-	SOCKET listenSocket;
-
-	// Socket to give to the clients
-	SOCKET clientSocket;
-
-	// for error checking return values
-	int iResult;
-
-	// table to keep track of each client's socket
-	std::map<unsigned int, SOCKET> sessions;
-
 };

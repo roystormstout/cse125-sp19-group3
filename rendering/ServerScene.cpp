@@ -413,21 +413,8 @@ float ServerScene::clearShotDistance(Point start, Point direction, float range, 
 }
 
 void ServerScene::castRivalSkill(unsigned id, int slot, Point aim) {
-	auto& bot = rivals[id];
 	auto& base = scenePlayers.at(id).availableSkills.at(slot);
-	const auto skill = Skill::calculateSkillBasedOnLevel(base, base.level);
-	handlePlayerSkill(id, aim, skill.skill_id, skill_map, playerMetadatas->at(id));
-	bot.cooldown[slot] = time + skill.cooldown / 1000.0;
-	const double expires = time + skill.duration / 1000.0;
-	switch (skill.skill_id) {
-	case EVADE: bot.evadeUntil = expires; break;
-	case INVISIBILITY:
-		bot.stealthUntil = expires;
-		bot.thinkAt = time + .75;
-		break;
-	case SPRINT: bot.sprintUntil = expires; break;
-	case SUBJUGATION: botSilenceUntil = expires; break;
-	}
+	handlePlayerSkill(id, aim, base.skill_id, skill_map, playerMetadatas->at(id));
 }
 
 bool ServerScene::avoidThreat(unsigned id) {
@@ -538,8 +525,6 @@ void ServerScene::updateRival(unsigned id, int roundNumber) {
 	if (!stats->alive) {
 		if (time >= bot.respawnAt) {
 			handlePlayerRespawn(id);
-			bot = Rival{};
-			bot.thinkAt = time + 1.0;
 		}
 		return;
 	}
@@ -692,7 +677,7 @@ void ServerScene::updateRival(unsigned id, int roundNumber) {
 bool ServerScene::meteorLanding(Point& center) const {
 	// A match has at most one Mage. Keep its warning continuous from wind-up to impact.
 	if (isArena()) {
-		for (unsigned id = firstRival(); id < ARENA_SIZE; ++id) {
+		for (unsigned id = 0; id < ARENA_SIZE; ++id) {
 			if (rivals[id].attack == 3 && scenePlayers.at(id).modelType == MAGE) {
 				center = rivals[id].aim;
 				return true;
@@ -717,7 +702,8 @@ void ServerScene::update(int roundNumber)
 			if (entry.second.isInvincible && time >= protectedUntil[entry.first])
 				setSpawnShield(entry.second, false);
 		}
-		for (unsigned id = firstRival(); id < ARENA_SIZE; ++id) updateRival(id, roundNumber);
+		for (unsigned id = 0; id < ARENA_SIZE; ++id)
+			if (isBot(id)) updateRival(id, roundNumber);
 	}
 	auto skillIter = skills.begin();
 	while (skillIter != skills.end()) {
@@ -869,7 +855,7 @@ void ServerScene::handlePlayerDeath(ScenePlayer& dead_player, unsigned int kille
 	leaderBoard->awardKillRound(killer_id);
 	leaderBoard->awardKillGlobal(killer_id);
 	leaderBoard->incKillStreak(killer_id);
-	if (isArena() && killer_id >= firstRival() && skillId == CHARGE)
+	if (isArena() && skillId == CHARGE)
 		rivals[killer_id].cooldown[3] = time;
 
 	if (warriorIsCharging && dead_player.modelType == WARRIOR) {
@@ -1054,6 +1040,7 @@ void ServerScene::handlePlayerSkill(unsigned int player_id, Point finalPoint,
 {
 	// special case of unsilence
 	if (skill_id == UNSILENCE) {
+		botSilenceUntil = 0;
 		//logger()->debug("everyone is unsilenced");
 		for (auto& element : scenePlayers) {
 			auto& player_id = element.first;
@@ -1146,13 +1133,30 @@ void ServerScene::handlePlayerSkill(unsigned int player_id, Point finalPoint,
 		}
 	}
 	// get skill & adjust accordinglyt o level
-	auto level = playerMetadata->skillLevels[skill_id];
-	unordered_map<unsigned int, Skill>::iterator s_it = skill_map->find(skill_id);
-	Skill cur_skill = s_it->second;
-	Skill adjustedSkill = Skill::calculateSkillBasedOnLevel(cur_skill, level);
+	auto& skillsForPlayer = scenePlayers.at(player_id).availableSkills;
+	auto base = std::find_if(skillsForPlayer.begin(), skillsForPlayer.end(),
+		[skill_id](const Skill& skill) { return skill.skill_id == skill_id; });
+	if (base == skillsForPlayer.end()) {
+		logger()->warn("Player {} cannot cast skill {}", player_id, skill_id);
+		return;
+	}
+	Skill adjustedSkill = Skill::calculateSkillBasedOnLevel(*base, base->level);
 	Point initPoint = scenePlayers[player_id].currentPos;
 	if ((skill_id == CHARGE || skill_id == PROJECTILE || skill_id == ASSASSIN_PROJECTILE) &&
 		glm::distance(initPoint, finalPoint) < 0.001f) return;
+	// Track human casts too: a replacement bot inherits cooldowns and effect expiry.
+	auto& bot = rivals[player_id];
+	bot.cooldown[base - skillsForPlayer.begin()] = time + adjustedSkill.cooldown / 1000.0;
+	const double expires = time + adjustedSkill.duration / 1000.0;
+	switch (skill_id) {
+	case EVADE: bot.evadeUntil = expires; break;
+	case INVISIBILITY:
+		bot.stealthUntil = expires;
+		bot.thinkAt = time + .75;
+		break;
+	case SPRINT: bot.sprintUntil = expires; break;
+	case SUBJUGATION: botSilenceUntil = expires; break;
+	}
 	if (isArena() && skill_id != EVADE && skill_id != SPRINT && skill_id != INVISIBILITY)
 		setSpawnShield(scenePlayers.at(player_id), false);
 	feedback.casts[player_id] = skill_id;
@@ -1339,6 +1343,8 @@ void ServerScene::handlePlayerRespawn(unsigned int client_id)
 	if (metadata.alive) return;
 	auto& player = scenePlayers.at(client_id);
 	const Point target = chooseRespawn(client_id);
+	rivals[client_id] = Rival{};
+	rivals[client_id].thinkAt = time + 1.0;
 	metadata.alive = true;
 	player.playerRoot->translation = glm::translate(glm::mat4(1.0f), target);
 	player.currentPos = target;

@@ -1,6 +1,7 @@
 #pragma once
 #include <glm/glm.hpp>
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <queue>
 #include <string>
@@ -23,8 +24,7 @@ struct ArenaTell {
 };
 inline bool isPractice() { return matchMode == MatchMode::Practice; }
 inline bool spectating() { return matchMode == MatchMode::Spectate; }
-inline bool isArena() { return matchMode == MatchMode::Arena || spectating(); }
-inline unsigned firstRival() { return spectating() ? 0 : 1; }
+inline bool isArena() { return !isPractice(); }
 inline bool isLocalMatch() { return matchMode != MatchMode::Network; }
 inline int clientCount() { return isLocalMatch() ? 1 : ARENA_SIZE; }
 #define GAME_SIZE (isPractice() ? PRACTICE_SIZE : ARENA_SIZE)
@@ -52,11 +52,12 @@ constexpr float METEOR_RADIUS = 4.0f;
 constexpr float HILL_LEFT = 55, HILL_TOP = 10, HILL_RIGHT = 110, HILL_BOTTOM = 50;
 
 typedef enum {INIT_CONN, CHAR_SELECT, MOVEMENT, SKILL, RESPAWN,
-				END_KILL_PHASE, END_PREP_PHASE, START_GAME_INFO, STOP_MOVING } InputType;
+				END_KILL_PHASE, END_PREP_PHASE, START_GAME_INFO, STOP_MOVING, UNREADY } InputType;
 
 typedef enum { WELCOME, INIT_SCENE, UPDATE_SCENE_GRAPH, 
 				CHAR_SELECT_PHASE, START_PREP_PHASE, START_KILL_PHASE, 
-				START_END_GAME_PHASE, GAME_INFO_PHASE } ServerPacketType;
+				START_END_GAME_PHASE, GAME_INFO_PHASE, ROOM_STATE, ROOM_FULL, WRONG_VERSION,
+				CLASS_TAKEN, BOT_TAKEOVER } ServerPacketType;
 
 typedef enum { HUMAN, MAGE, ASSASSIN, WARRIOR, KING, NONE } ArcheType;
 
@@ -71,16 +72,24 @@ struct CombatFeedback {
 	int casts[ARENA_SIZE] = {-1, -1, -1, -1};
 };
 
-/*
-	Packet sent from the client to the server when client 
-	selects username and character in lobby.
-*/
+constexpr int PROTOCOL_VERSION = 2;
 constexpr int USERNAME_BYTES = 16;
-typedef struct {
-	InputType inputType;
-	char username[USERNAME_BYTES];
-	ArcheType type;
-} ClientSelectionPacket;
+struct LobbySlot {
+	bool connected = false;
+	ArcheType type = NONE;
+	char name[USERNAME_BYTES]{};
+};
+struct LobbyState {
+	int host = -1;
+	LobbySlot slots[ARENA_SIZE];
+
+	bool canStart() const {
+		if (host < 0) return false;
+		for (const auto& slot : slots)
+			if (slot.connected && slot.type == NONE) return false;
+		return true;
+	}
+};
 
 /*
 	Packet sent from the client to the server.
@@ -101,15 +110,14 @@ typedef struct {
 	ServerPacketType packetType;
 	int size;
 	char data[SERVER_TICK_PACKET_SIZE];
-	bool died_this_tick;	// true only on server tick client died
 } ServerInputPacket;
+constexpr int SERVER_HEADER_BYTES = offsetof(ServerInputPacket, data);
 
 
 typedef std::chrono::high_resolution_clock Clock;
 typedef std::chrono::nanoseconds nanoseconds;
 typedef std::chrono::duration<double> dsec;
 
-// queue for each client threads packets (server)
-using ClientThreadQueue = std::queue<ClientInputPacket>;
+using ClientInputQueue = std::queue<ClientInputPacket>;
 // queue for clients incoming packets from server (client)
 using ServerInputQueue = std::queue<std::unique_ptr<ServerInputPacket>>;

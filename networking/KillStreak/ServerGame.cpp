@@ -1,28 +1,15 @@
-#include "sysexits.h"
 #include "logger.hpp"
 #include "ServerGame.hpp"
 #include "ServerNetwork.hpp"
 #include "PlayerData.hpp"
 #include "CoreTypes.hpp"
-#include "nlohmann\json.hpp"
-#include <fstream>
-#include <atomic>
-
 #include <string>
-#include <process.h>					// threads
-#include <windows.h>					// sleep
-
-#define LOBBY_START_TIME	 500		// wait this long (ms) after all players connect
+#include <windows.h>
 
 #define KILL_PHASE			 0 
 #define PREP_PHASE			 1
 #define END_GAME_PHASE		 2
 
-static std::atomic<bool> game_start{false};
-static std::atomic<bool> character_select_start{false};
-static std::atomic<int> characters_selected{0};
-
-using json = nlohmann::json;
 using namespace std;
 
 
@@ -32,8 +19,6 @@ using namespace std;
 */
 ServerGame::ServerGame(string host, string port, double tick_rate) 
 {
-	auto log = logger();
-
 	this->tick_rate = tick_rate;
 
 	// initialize maps
@@ -52,235 +37,94 @@ ServerGame::ServerGame(string host, string port, double tick_rate)
 	scene		= new ServerScene(leaderBoard, playerMetadatas, skill_map, archetype_skillset);
 	network		= new ServerNetwork(host.c_str(), port.c_str());
 
-	char_select_lock = new mutex();
 	kingsOfTheHill = vector<int>(GAME_SIZE, 0);
 
 }
 
 
-/*
-	Receives clients packet to request a character and username. Checks if character 
-	has already been selected, if so sends packet to user informing them of unavailable 
-	characters. Will continue waiting for client input until the client selects a valid character.
-*/
-void character_selection_phase(client_data* client_arg)
-{
+bool ServerGame::sendRoster() {
+	const auto packet = createServerPacket(ROOM_STATE, sizeof(lobby), reinterpret_cast<char*>(&lobby));
+	for (int id = 0; id < clientCount(); ++id)
+		if (humans[id] && !network->sendToClient(id, packet)) return false;
+	return true;
+}
 
-	logger()->info("CT <{}>: Waiting for clients character selection", client_arg->id);
-
-	int selected = 0;
-	int client_id = client_arg->id;
-	ServerNetwork * network = client_arg->network;
-
-	do
-	{
-
-		// block on recv() until get clients character selection
-		ClientSelectionPacket selection{};
-		if (!network->receiveSelectionPacket(client_id, selection) ||
-			selection.inputType != CHAR_SELECT || selection.type < MAGE || selection.type > KING ||
-			selection.username[USERNAME_BYTES - 1] != '\0') {
-			logger()->error("Missing or invalid character selection from client {}", client_id);
-			exit(EXIT_FAILURE);
-		}
-		ArcheType character_type = selection.type;
-
-		// grab character select lock & check if character available
-		client_arg->char_lock->lock();
-		unordered_map<ArcheType, int>::iterator c_it = client_arg->selected_chars_map_ptr->find(character_type);
-
-		// unavailable.. tell client what characters have been selected; loop again;
-		if (c_it != client_arg->selected_chars_map_ptr->end())	
-		{
-			logger()->info("Client <{}>: Requested character unavailable", client_id);
-			
-			string data_str = "0";				// first byte 0 means failure
-
-			// find all unavailable characters & add to enum index to data
-			c_it = client_arg->selected_chars_map_ptr->begin();
-			while ( c_it != client_arg->selected_chars_map_ptr->end())
-			{
-				data_str += to_string(c_it->first);
-				c_it++;
+bool ServerGame::game_match() {
+	bool hadPlayers = false;
+	for (;;) {
+		bool changed = false;
+		int startRequest = -1;
+		for (int id = 0; id < clientCount(); ++id) {
+			auto& slot = lobby.slots[id];
+			ClientInputPacket packet;
+			if (network->receivePacket(id, packet)) {
+				if (!humans[id]) {
+					if (packet.inputType != INIT_CONN || packet.skill_id != PROTOCOL_VERSION) {
+						network->sendToClient(id, createServerPacket(WRONG_VERSION, 0, nullptr));
+						network->closeClientSocket(id);
+						continue;
+					}
+					humans.set(id);
+					slot.connected = true;
+					if (lobby.host < 0) lobby.host = id;
+					network->sendToClient(id, createServerPacket(WELCOME, sizeof(id), reinterpret_cast<char*>(&id)));
+					hadPlayers = changed = true;
+				} else if (packet.inputType == CHAR_SELECT && slot.type == NONE) {
+					if (packet.skill_id < MAGE || packet.skill_id > KING || packet.size < 1 ||
+						packet.size >= USERNAME_BYTES || !std::all_of(packet.data, packet.data + packet.size,
+							[](char c) { return c >= 32 && c <= 126; })) {
+						logger()->warn("Invalid selection from player {}", id);
+						network->closeClientSocket(id);
+					} else {
+						const auto type = static_cast<ArcheType>(packet.skill_id);
+						if (selected_characters->count(type)) {
+							network->sendToClient(id, createServerPacket(CLASS_TAKEN, 0, nullptr));
+						} else {
+							(*selected_characters)[type] = id;
+							slot.type = type;
+							memcpy(slot.name, packet.data, packet.size);
+							changed = true;
+						}
+					}
+				} else if (packet.inputType == UNREADY && slot.type != NONE) {
+					selected_characters->erase(slot.type);
+					slot.type = NONE;
+					memset(slot.name, 0, sizeof(slot.name));
+					changed = true;
+				} else if (packet.inputType == START_GAME_INFO && id == lobby.host) {
+					startRequest = id;
+				}
 			}
-
-			client_arg->char_lock->unlock();	// release lock
-
-			// convert to char* 
-			int sz = data_str.length();
-			char data[1024];
-			strcpy(data, data_str.c_str());
-			logger()->info("Client <{}>: Sending request to pick again!", client_id);
-
-			// send packet
-			ServerInputPacket char_response_packet = network->createCharSelectPacket(data, sz);
-			network->sendToClient(client_id, char_response_packet);
-
+			if (!humans[id] && network->connected(id) && network->handshakeExpired(id))
+				network->closeClientSocket(id);
+			if (humans[id] && !network->connected(id)) {
+				selected_characters->erase(slot.type);
+				slot = LobbySlot{};
+				humans.reset(id);
+				if (id == lobby.host) lobby.host = -1;
+				changed = true;
+			}
 		}
-		else	// character available
-		{
-
-			// make character unavailable
-			client_arg->selected_chars_map_ptr->insert({ character_type, client_id });
-
-			// allocate meta data 
-			std::string username = selection.username;
-			PlayerMetadata* player = new PlayerMetadata(client_id, username, character_type, 
-				client_arg->skill_map_ptr, client_arg->archetype_skillset_ptr);
-
-			// add to map & release lock
-			client_arg->playerMetadatas_ptr->insert({ client_id, player });
-			client_arg->char_lock->unlock();		 
-
-			// send packet telling client of successful selection (1 as first byte of data)
-			char data[] = "1";		
-			ServerInputPacket char_response_packet = network->createCharSelectPacket(data,1);
-			network->sendToClient(client_id, char_response_packet);
-
-			logger()->info("Client <{}>: Selected Username {} and ArcheType: {}", client_id, username, character_type);
-			selected = 1;		// end loop
+		if (hadPlayers && humans.none()) return false;
+		if (lobby.host < 0) {
+			for (int id = 0; id < clientCount(); ++id)
+				if (humans[id]) { lobby.host = id; break; }
 		}
-
-	} while (!selected);		// until unique character selected
-
-}
-
-
-/*
-	Launch thread for new client. Waits until all players connected and 
-	game starts. Will then consistently recv() data from client one packet size 
-	at a time into a buffer. Once full packet is read, its deserialzied into a 
-	ClientInputPacket struct and added to the client threads queue. Packets sent
-	to the client threads queue are ready to be processed by the server.
-
-	client_data passed to thread (arg), contains client ID & pointer to client
-	thread queue & server network.
-
-	Note: log->info( ... ) 'CT {}:' stands for 'Client Thread <ID>:' 
-*/
-void client_session(void *arg)
-{
-	auto log = logger();
-
-	// get client data
-	client_data *client_arg = (client_data*) arg;
-	int client_id = client_arg->id;
-	ServerNetwork * network = client_arg->network;
-
-	log->info("CT <{}>: Launching new client thread", client_id);
-
-	// block until character selection phase
-	while (!character_select_start) Sleep(1);
-
-	// handle clients character selection
-	character_selection_phase(client_arg);
-
-	// end character selection phase if all characters selected
-	++characters_selected;
-
-	if (!game_start) log->info("CT <{}>: Waiting for game to start", client_arg->id);
-	while (!game_start) Sleep(1);
-
-
-	// GAME STARTING ****************************************************
-	// receive from client until end of game sending deserialized packets to queue
-
-	log->info("CT <{}>: Game started -> Receiving from client!", client_arg->id);
-
-	ClientInputPacket packet;
-	while (network->receivePacket(client_id, packet)) {
-		lock_guard<mutex> lock(client_arg->queueLock);
-		client_arg->packets.push(packet);
-	}
-}
-
-
-/*
-	Accept incoming connections for human players. Launch a new thread
-	for each accepted client. Each thread will recv() indefinently add 
-	packets to the main queue.
-*/
-void ServerGame::launch_client_threads()
-{
-	auto log = logger();
-
-	unsigned int client_id = 0;		
-	while (client_id < clientCount())
-	{
-
-		log->info("MT: Waiting for {} player(s)...", clientCount() - client_id);
-
-		// accpet inc. connection (blocking)
-		bool ret_accept = network->acceptNewClient(client_id);		
-		if (!ret_accept) continue; // failed to make conn?
-
-		// The deque keeps session addresses stable when another player joins.
-		client_data_list.emplace_back();
-		auto& client = client_data_list.back();
-		client.id = client_id - 1;
-		client.network = network;
-		client.skill_map_ptr = skill_map;
-		client.playerMetadatas_ptr = playerMetadatas;
-		client.archetype_skillset_ptr = archetype_skillset;
-		client.selected_chars_map_ptr = selected_characters;
-		client.char_lock = char_select_lock;
-		if (!network->sendToClient(client.id, createWelcomePacket()) ||
-			_beginthread(client_session, 0, &client) == static_cast<uintptr_t>(-1)) {
-			log->error("Could not start client session {}", client.id);
-			network->closeClientSocket(client.id);
-			exit(EXIT_FAILURE);
-		}
-
+		// Reconcile failed sends before reusing any slot or starting the match.
+		if ((changed || startRequest >= 0) && !sendRoster()) continue;
+		if (lobby.canStart() && (isLocalMatch() || startRequest == lobby.host)) break;
+		network->acceptPending(true);
+		Sleep(10);
 	}
 
-}
-
-
-/*
-	Handles the game lobby. Accepts incoming connections from clients until 
-	enough players are found for one full game. Will wait LOBBY_START_TIME (ms)
-	after all players connected to begin match by setting 'game_start' to 1.
-*/
-void ServerGame::game_match()
-{
-	auto log = logger();
-
-	// accept incoming connections & launch new thread for each client
-	launch_client_threads();
-
-	// all clients connected, wait LOBBY_START_TIME (ms) before starting character selection
-	log->info("MT: Character selection starting in {} seconds...", LOBBY_START_TIME/1000);
-	Sleep(LOBBY_START_TIME);					
-
-	// broadcast character selection packet to all clients (tell them to select username/character)
-	log->info("MT: Broadcasting character selection packet to all clients!");
-	char buf[1024] = { 0 };
-	ServerInputPacket char_select_packet = createCharSelectPacket(buf,0);
-	network->broadcastSend(char_select_packet);
-
-	// start character selection & wait for it to complete (handled by client threads)
-	character_select_start = true;
-	logger()->info("MT: Waiting for character selection phase to end");
-	while (characters_selected < clientCount()) Sleep(1);
-
-	// received all character selections... tell clients to display game info UI
-	log->info("All client character selections received, display game info scene...");
-	ServerInputPacket game_info_packet = createServerPacket(GAME_INFO_PHASE, 0, buf);
-	network->broadcastSend(game_info_packet);
-
-	// wait until all clients send end game info packet; drop all other packets
-	int curr_client = 0;
-	while(curr_client < clientCount())
-	{
-		ClientInputPacket packet;
-		if (!network->receivePacket(curr_client, packet)) {
-			log->error("Client {} disconnected during game setup", curr_client);
-			exit(EXIT_FAILURE);
+	for (int id = 0; id < GAME_SIZE; ++id) {
+		if (!humans[id]) {
+			network->closeClientSocket(id);
+			continue;
 		}
-		if (packet.inputType == START_GAME_INFO) curr_client++;
+		const auto& slot = lobby.slots[id];
+		(*playerMetadatas)[id] = new PlayerMetadata(id, slot.name, slot.type, skill_map, archetype_skillset);
 	}
-
-	log->info("All clients ended game info phase... initializing game...");
 	if (isPractice()) {
 		// Animation state is keyed by class, so the target needs its own model.
 		const auto type = playerMetadatas->at(0)->type == WARRIOR ? MAGE : WARRIOR;
@@ -290,10 +134,12 @@ void ServerGame::game_match()
 	}
 	if (isArena()) {
 		const char* names[] = {"Ember", "Shade", "Flint", "Crown"};
-		int id = 1;
+		int id = 0;
 		for (auto type : {MAGE, ASSASSIN, WARRIOR, KING}) {
 			if (selected_characters->count(type)) continue;
-			(*playerMetadatas)[id] = new PlayerMetadata(id, names[type-MAGE], type, skill_map, archetype_skillset);
+			while (humans.test(id)) ++id;
+			const string name = (isLocalMatch() ? string() : "AI ") + names[type-MAGE];
+			(*playerMetadatas)[id] = new PlayerMetadata(id, name, type, skill_map, archetype_skillset);
 			(*selected_characters)[type] = id++;
 		}
 	}
@@ -302,36 +148,40 @@ void ServerGame::game_match()
 		usernames[id] = player->username;
 		archetypes[id] = player->type;
 		scene->addPlayer(id, player->type);
-	}
-
-	// Init players in the scene; send initScene packet to all clients (tells players game is initializing)
-	for (const auto& client : client_data_list) {
-		unsigned int client_id = client.id;
-		ServerInputPacket initScene_packet = createInitScenePacket(client_id, scene->scenePlayers[client_id].root_id);
-		int bytes_sent = network->sendToClient(client_id, initScene_packet);
+		if (isArena() && (!humans[id] || spectating())) scene->enableBot(id);
 	}
 
 	scene->initEnv();
+	for (unsigned id = 0; id < GAME_SIZE; ++id)
+		if (humans[id]) network->sendToClient(id, createInitScenePacket(id, scene->scenePlayers.at(id).root_id));
+	return true;
+}
 
-	// Tell all client threads to begin the game!
-	game_start = true;
+void ServerGame::pollPlayers() {
+	if (!isLocalMatch()) network->acceptPending(false);
+	for (unsigned id = 0; id < GAME_SIZE; ++id) {
+		if (!humans[id]) continue;
+		ClientInputPacket packet;
+		for (int i = 0; i < 32 && network->receivePacket(id, packet); ++i)
+			inputs[id].push(packet);
+		if (network->connected(id)) continue;
+		humans.reset(id);
+		readyClients.reset(id);
+		inputs[id] = {};
+		if (!isLocalMatch()) {
+			scene->enableBot(id);
+			network->broadcastSend(createServerPacket(BOT_TAKEOVER, sizeof(id), reinterpret_cast<char*>(&id)));
+		}
+	}
 }
 
 
-/* 
-	Main server loop that runs after the network is setup. 
-	Server will block on game_match until enough players have joined,
-	then it'll begin the main game loop. 
-	A new thread is created for each incoming client.
-
-	Note: log->info( ... ) 'MT' stands for 'Main Thread'
-*/
 void ServerGame::launch() {
 	auto log = logger();
 
 	// launch lobby; accept players until game full
 	log->info("MT: Game server live - Launching lobby!");
-	game_match();	
+	if (!game_match()) return;
 
 	// GAME START *************************************************
 
@@ -353,6 +203,8 @@ void ServerGame::launch() {
 		if (delta < 1) Sleep(1);
 		while (delta >= 1 && current_phase != END_GAME_PHASE) {
 			delta--;
+			pollPlayers();
+			if (humans.none()) return;
 			current_phase = current_phase == KILL_PHASE ? updateKillPhase() : updatePreparePhase();
 		}
 	}
@@ -406,36 +258,27 @@ void ServerGame::handleKingOfTheHill()
 }
 
 
-/*
-	Runs on every server tick. Empties all client_thread queues, updates the game state, and 
-	broadcasts updated state back to all clients.
-	-- Return next phase next server tick should be on
-*/
 int ServerGame::updateKillPhase() {
 	auto log = logger();
-	// log->info("MT: Game server kill phase update...");
-
-	// clear the sounds vector
-	(scene->soundsToPlay).clear();
+	scene->soundsToPlay.clear();
 	scene->feedback = CombatFeedback{};
 
 	// Freeze combat on the first timeout, but count each human client only once.
-	for (auto& client : client_data_list) {
-		auto packets = client.drain();
+	for (unsigned id = 0; id < GAME_SIZE; ++id) {
+		auto& packets = inputs[id];
 		while (!packets.empty()) {
 			const auto& packet = packets.front();
-			if (packet.inputType == END_KILL_PHASE) readyClients.set(client.id);
-			else if (readyClients.none()) handleClientInputPacket(packet, client.id);
+			if (packet.inputType == END_KILL_PHASE) readyClients.set(id);
+			else if (readyClients.none()) handleClientInputPacket(packet, id);
 			packets.pop();
 		}
 	}
 	if (readyClients.any()) {
-		if (readyClients.count() < client_data_list.size()) return KILL_PHASE;
+		if (readyClients != humans) return KILL_PHASE;
 		readyClients.reset();
 		if (!isPractice() && round_number > 1)
 			calculateRoundInvestment(leaderBoard->getRoundWinner(selected_characters));
 		leaderBoard->awardRoundPoints(round_number);
-		if (!isLocalMatch()) Sleep(3000);
 		if (spectating() || round_number == TOTAL_ROUNDS) {
 			network->broadcastSend(createStartEndPhasePacket());
 			return END_GAME_PHASE;
@@ -454,9 +297,9 @@ int ServerGame::updateKillPhase() {
 	ServerInputPacket serverTickPacket = createServerTickPacket();
 
 	// send packet to each client; update packet if they died this tick
-	for (const auto& client : client_data_list)
+	for (unsigned client_id = 0; client_id < GAME_SIZE; ++client_id)
 	{
-		unsigned int client_id = client.id;
+		if (!humans[client_id]) continue;
 		PlayerMetadata* player_meta = playerMetadatas->at(client_id);
 		
 		// make copy of server tick packet
@@ -500,9 +343,9 @@ int ServerGame::updateKillPhase() {
 */
 int ServerGame::updatePreparePhase() {
 	auto log = logger();
-	for (auto& client : client_data_list) {
-		auto packets = client.drain();
-		const auto id = client.id;
+	for (unsigned id = 0; id < GAME_SIZE; ++id) {
+		ClientInputQueue packets;
+		packets.swap(inputs[id]);
 		while (!packets.empty() && !readyClients.test(id)) {
 			const auto packet = packets.front();
 			packets.pop();
@@ -534,7 +377,7 @@ int ServerGame::updatePreparePhase() {
 			readyClients.set(id);
 		}
 	}
-	if (readyClients.count() < client_data_list.size()) return PREP_PHASE;
+	if (readyClients != humans) return PREP_PHASE;
 	readyClients.reset();
 	resetValuesPreKillPhase();
 	network->broadcastSend(createStartKillPhasePacket());
@@ -714,7 +557,7 @@ ServerInputPacket ServerGame::createStartPrepPhasePacket()
 		unordered_map<unsigned int, PlayerMetadata*>::iterator p_it = playerMetadatas->find(client_id);
 		PlayerMetadata* player_meta = p_it->second;
 		player_meta->gold += isPractice() ? 10 : BASE_GOLD;
-		if (isArena() && client_id >= firstRival()) {
+		if (scene->isBot(client_id)) {
 			auto& skills = scene->scenePlayers.at(client_id).availableSkills;
 			// Slots: evade, projectile, W, Q. Prioritize each class's main tactic.
 			static const int priorities[][4] = {
@@ -781,7 +624,7 @@ ServerInputPacket ServerGame::createServerTickPacket() {
 		bufPtr += sizeof(PracticeShot);
 	}
 	if (isArena()) {
-		for (unsigned id = firstRival(); id < ARENA_SIZE; ++id) {
+		for (unsigned id = 0; id < ARENA_SIZE; ++id) {
 			const auto tell = scene->attackTell(id);
 			memcpy(bufPtr, &tell, sizeof(tell));
 			bufPtr += sizeof(tell);
@@ -847,27 +690,8 @@ ServerInputPacket ServerGame::createServerPacket(ServerPacketType type, int size
 	ServerInputPacket packet{};
 	packet.packetType = type;
 	packet.size = size;
-	memcpy(packet.data, data, size);
+	if (size) memcpy(packet.data, data, size);
 	return packet;
-}
-
-ServerInputPacket ServerGame::createWelcomePacket() {
-	char buf[1024] = { 0 };
-	return createServerPacket(WELCOME, 0, buf);
-}
-
-/*
-	Create packet telling clients to select their username and character.
-	Result of -1 is initial packet with no body, otherwise serialzie data. 
-	First integer is result (0 for failure, 1 for success).
-	Second integer is the concatenated indices that are unavailable in the 
-	character enum types. 
-		--> Example: If HUMAN and MAGE are unavailable then 01 will be the value
-		--> Can then read one byte at a time
-*/
-ServerInputPacket ServerGame::createCharSelectPacket(char* data, int size)
-{
-	return createServerPacket(CHAR_SELECT_PHASE, size, data);
 }
 
 void ServerGame::handleClientInputPacket(const ClientInputPacket& packet, int client_id) {

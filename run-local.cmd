@@ -15,7 +15,13 @@ if exist "..\x64\Release\libgallium_wgl.dll" set "GALLIUM_DRIVER=llvmpipe"
 set "MODE=local"
 if /i "%~1"=="practice" set "MODE=practice"
 if /i "%~1"=="spectate" set "MODE=spectate"
+if /i "%~1"=="host" set "MODE=host"
+if /i "%~1"=="join" set "MODE=join"
+if /i "%~1"=="server" set "MODE=server"
 set "KILLSTREAK_LAUNCHER=1"
+if "%MODE%"=="host" goto online
+if "%MODE%"=="join" goto online
+if "%MODE%"=="server" goto online
 set "REPLAY="
 :match
 "..\x64\Release\CSE125G3.exe" %MODE% %REPLAY%
@@ -29,6 +35,17 @@ if %RESULT% geq 41 if %RESULT% leq 44 (
     goto match
 )
 if not "%RESULT%"=="0" goto failed
+exit /b 0
+
+:online
+"..\x64\Release\CSE125G3.exe" %MODE% "%~2"
+goto onlineResult
+
+:newAddress
+"..\x64\Release\CSE125G3.exe" join
+:onlineResult
+if "%ERRORLEVEL%"=="45" goto newAddress
+if errorlevel 1 goto failed
 exit /b 0
 
 :failed

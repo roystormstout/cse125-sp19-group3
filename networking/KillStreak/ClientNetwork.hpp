@@ -15,9 +15,6 @@ public:
 	ClientNetwork(PCSTR host, PCSTR serverPort);
 	~ClientNetwork();
 
-	// Serialize character selection packet & send to server
-	int sendToServer(const ClientSelectionPacket& packet);
-
 	// Serialize packet & send to server
 	int sendToServer(const ClientInputPacket& packet);
 
@@ -25,7 +22,7 @@ public:
 	std::unique_ptr<ServerInputPacket> receivePacket();
 
 	// receive data from server into buffer
-	int receiveData(char* recvbuf);
+	bool receiveData(char* recvbuf, int size);
 
 	void closeSocket();
 };

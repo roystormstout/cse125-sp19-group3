@@ -1,275 +1,112 @@
 #include "ServerNetwork.hpp"
 #include "Logger.hpp"
+#include <cstdio>
+#include <cstdlib>
 
-ServerNetwork::ServerNetwork(PCSTR host, PCSTR port)
-{
-	auto log = logger();
-	// create WSADATA object
-	WSADATA wsaData;
-
-	// our sockets for the server
-	listenSocket = INVALID_SOCKET;
-	clientSocket = INVALID_SOCKET;
-
-	// address info for the server to listen to
-	struct addrinfo *result = NULL;
-	struct addrinfo hints;
-
-	// Initialize Winsock
-	iResult = WSAStartup(MAKEWORD(2, 2), &wsaData);
-	if (iResult != 0) {
-		log->error("WSAStartup failed with error: {}", iResult);
-		exit(1);
-	}
-
-	// set address information
-	ZeroMemory(&hints, sizeof(hints));
-	hints.ai_family = AF_INET;
-	hints.ai_socktype = SOCK_STREAM;
-	hints.ai_protocol = IPPROTO_TCP;    // TCP connection!!!
-	hints.ai_flags = AI_PASSIVE;
-
-	// Resolve the server address and port
-	iResult = getaddrinfo(host, port, &hints, &result);
-
-	if (iResult != 0) {
-		log->error("getaddrinfo failed with error: {}", iResult);
-		WSACleanup();
-		exit(1);
-	}
-
-	// Create a SOCKET for connecting to server (create socket)
-	listenSocket = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
-
-	if (listenSocket == INVALID_SOCKET) {
-		log->error("socket failed with error: {}", WSAGetLastError());
-		freeaddrinfo(result);
-		WSACleanup();
-		exit(1);
-	}
-
-	// NOTE: Set it to blocking so 'accept' blocks until connection made
-	// Set the mode of the socket to be nonblocking
-	/*
-	u_long iMode = 1;
-	iResult = ioctlsocket(listenSocket, FIONBIO, &iMode);
-
-	if (iResult == SOCKET_ERROR) {
-		log->error("ioctlsocket failed with error: {}", WSAGetLastError());
-		closesocket(listenSocket);
-		WSACleanup();
-		exit(1);
-	}
-	*/
-
-	// Setup the TCP listening socket (bind)
-	const sockaddr* addr = result->ai_addr;
-	int addrLen = (int)(result->ai_addrlen);
-	iResult = bind(listenSocket, addr, addrLen);
-
-	if (iResult == SOCKET_ERROR) {
-		log->error("bind failed with error: {}", WSAGetLastError());
-		freeaddrinfo(result);
-		closesocket(listenSocket);
-		WSACleanup();
-		exit(1);
-	}
-
-	// no longer need address information
-	freeaddrinfo(result);
-
-	// start listening for new clients attempting to connect (listen)
-	iResult = listen(listenSocket, SOMAXCONN);
-
-	if (iResult == SOCKET_ERROR) {
-		log->error("listen failed with error: {}", WSAGetLastError());
-		closesocket(listenSocket);
-		WSACleanup();
-		exit(1);
-	}
-
-	log->info("Server listening on {}:{}", host, port);
+static bool readable(SOCKET socket) {
+	fd_set sockets;
+	FD_ZERO(&sockets);
+	FD_SET(socket, &sockets);
+	timeval timeout{};
+	const int result = select(0, &sockets, nullptr, nullptr, &timeout);
+	if (result == SOCKET_ERROR) logger()->error("Socket poll failed: {}", WSAGetLastError());
+	return result != 0;
 }
 
+ServerNetwork::ServerNetwork(PCSTR host, PCSTR port) {
+	WSADATA wsa;
+	if (WSAStartup(MAKEWORD(2,2), &wsa)) {
+		fprintf(stderr, "Could not initialize Windows networking.\n");
+		exit(EXIT_FAILURE);
+	}
+	addrinfo hints{}, *address = nullptr;
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_protocol = IPPROTO_TCP;
+	if (getaddrinfo(host, port, &hints, &address)) {
+		fprintf(stderr, "Cannot resolve %s. Enter this PC's IPv4 address.\n", host);
+		exit(EXIT_FAILURE);
+	}
+	listener = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, nullptr, 0, WSA_FLAG_NO_HANDLE_INHERIT);
+	if (listener == INVALID_SOCKET || ::bind(listener, address->ai_addr, int(address->ai_addrlen)) ||
+		listen(listener, SOMAXCONN)) {
+		fprintf(stderr, "Cannot host at %s:%s. Check the local address and whether the port is in use.\n", host, port);
+		exit(EXIT_FAILURE);
+	}
+	freeaddrinfo(address);
+	if (!isLocalMatch()) {
+		printf("Lobby: %s:%s. Keep this server open until the match ends.\n", host, port);
+		fflush(stdout);
+	}
+}
 
-ServerNetwork::~ServerNetwork(void)
-{
-	// tear down all client / server sockets???
-	closesocket(listenSocket);
+ServerNetwork::~ServerNetwork() {
+	for (unsigned id = 0; id < ARENA_SIZE; ++id) closeClientSocket(id);
+	closesocket(listener);
 	WSACleanup();
 }
 
-
-/* 
-	Accept an incoming connection. 
-
-	'id' will be client ID we want to associate with this socket.
-	Check if client requested to initialize a connection as their first 
-	request. Close connection if this was not their first request.
-	Otherwise, nce socket is allocated, its mapped to the incoming clients ID
-	in 'sessions' map.
-*/
-bool ServerNetwork::acceptNewClient(unsigned int & id)
-{
-	auto log = logger();
-
-	// if client waiting, accept the connection and save the socket
-	clientSocket = accept(listenSocket, NULL, NULL);
-
-	if (clientSocket != INVALID_SOCKET)
-	{
-		//disable nagle on the client's socket
-		char value = 1;
-		setsockopt(clientSocket, IPPROTO_TCP, TCP_NODELAY, &value, sizeof(value));
-
-		// insert new client into session id table
-		sessions.insert(pair<unsigned int, SOCKET>(id, clientSocket));
-
-		// get clients initial request to join game
-		ClientInputPacket packet;
-		if (!receivePacket(id, packet)) {
-			sessions.erase(id);
-			return false;
-		}
-
-		// ensure client request is for initialization 
-		if (packet.inputType != INIT_CONN)
-		{
-			log->info("MT: Client <{}>'s first request was not to initialize, closing connection.", id);
-			closeClientSocket(id);
-			sessions.erase(id);
-			return false;
-		}
-
-		log->info("MT: Connection accepted -> Client: {}", id);
-		id++;		// inc to next client id
-
-		return true;
+void ServerNetwork::acceptPending(bool lobbyOpen) {
+	if (!readable(listener)) return;
+	const SOCKET socket = accept(listener, nullptr, nullptr);
+	if (socket == INVALID_SOCKET) {
+		logger()->error("Could not accept player: {}", WSAGetLastError());
+		return;
 	}
+	NetworkServices::configure(socket);
+	if (lobbyOpen) {
+		for (int id = 0; id < clientCount(); ++id) {
+			if (connected(id)) continue;
+			peers[id].socket = socket;
+			peers[id].accepted = GetTickCount64();
+			return;
+		}
+	}
+	ServerInputPacket full{};
+	full.packetType = ROOM_FULL;
+	// Read the join request before closing so Winsock delivers the rejection rather than a reset.
+	const DWORD timeout = 250;
+	setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+	ClientInputPacket request{};
+	recv(socket, reinterpret_cast<char*>(&request), sizeof(request), 0);
+	NetworkServices::sendMessage(socket, reinterpret_cast<const char*>(&full), SERVER_HEADER_BYTES);
+	shutdown(socket, SD_SEND);
+	closesocket(socket);
+}
 
-	log->info("MT: No connection: {}", WSAGetLastError());
+void ServerNetwork::closeClientSocket(unsigned id) {
+	if (connected(id)) closesocket(peers[id].socket);
+	peers[id] = Connection{};
+}
 
+bool ServerNetwork::receivePacket(unsigned id, ClientInputPacket& packet) {
+	auto& peer = peers[id];
+	if (!connected(id) || !readable(peer.socket)) return false;
+	const int bytes = recv(peer.socket, reinterpret_cast<char*>(&peer.packet) + peer.received,
+		int(sizeof(peer.packet)) - peer.received, 0);
+	if (bytes <= 0) {
+		logger()->info("Player {} left the connection", id);
+		closeClientSocket(id);
+		return false;
+	}
+	peer.received += bytes;
+	if (peer.received != sizeof(peer.packet)) return false;
+	packet = peer.packet;
+	peer.received = 0;
+	return true;
+}
+
+bool ServerNetwork::sendToClient(unsigned id, const ServerInputPacket& packet) {
+	if (!connected(id)) return false;
+	const int bytes = SERVER_HEADER_BYTES + packet.size;
+	if (NetworkServices::sendMessage(peers[id].socket, reinterpret_cast<const char*>(&packet), bytes) == bytes)
+		return true;
+	logger()->error("Send to player {} failed: {}", id, WSAGetLastError());
+	closeClientSocket(id);
 	return false;
 }
 
-
-/*
-	Close socket associated with client and remove from 'sessions' mapping.
-	Return true if successfully closed, false otherwise.
-*/
-bool ServerNetwork::closeClientSocket(unsigned int id)
-{
-	auto log = logger();
-	log->info("Closing client socket -> ID: {}", id);
-
-	std::map<unsigned int, SOCKET>::iterator itr = sessions.begin();
-	itr = sessions.find(id);
-	if (itr != sessions.end())
-	{
-		SOCKET client_sock = itr->second;
-		int iResult = closesocket(client_sock);
-		if (iResult != 0) return false;
-		return true;
-	}
-
-	log->error("Socket not found in mapping");
-	return false;
-}
-
-
-bool ServerNetwork::receiveSelectionPacket(unsigned int client_id, ClientSelectionPacket& packet)
-{
-	return receiveData(client_id, reinterpret_cast<char*>(&packet), sizeof(packet)) == sizeof(packet);
-}
-
-bool ServerNetwork::receivePacket(unsigned int client_id, ClientInputPacket& packet)
-{
-	return receiveData(client_id, reinterpret_cast<char*>(&packet), sizeof(packet)) == sizeof(packet);
-}
-
-
-/* 
-	Receive incoming data from client. Reads until packet size met. 
-	All read data updates receiver buffer passed by reference.
-
-	-- Returns amount of bytes read, 0 for closed connection, 
-	SOCKET_ERROR otherwise. Updates 'recbuf' pointer passed by 
-	reference with data read. 
-*/
-int ServerNetwork::receiveData(unsigned int client_id, char * recvbuf, size_t packet_size)
-{
-	auto log = logger();
-
-	if (sessions.find(client_id) != sessions.end())		// find client 
-	{
-		SOCKET currentSocket = sessions[client_id];		// get client socket
-		size_t toRead = packet_size;					// amount of data to read
-		char  *curr_bufptr = (char*) recvbuf;			// ptr to output buffer
-
-		while (toRead > 0)								// read entire packet
-		{
-			auto rsz = recv(currentSocket, curr_bufptr, toRead, 0);
-
-			if (rsz == 0) {
-				log->error("CT <{}>: Client closed connection", client_id);
-				closeClientSocket(client_id);
-				return rsz;
-			}
-
-			if (rsz == SOCKET_ERROR) {
-				log->error("CT <{}>: recv() failed {}", client_id, WSAGetLastError());
-				closeClientSocket(client_id);
-				return rsz;
-			}
-
-			toRead -= rsz;		 /* Read less next time */
-			curr_bufptr += rsz;  /* Next buffer position to read into */
-		}
-
-		return packet_size;
-	}
-
-	log->error("Receive error: Client mapping not found -> ID: {}", client_id);
-	return 0;
-}
-
-
-// send data to all clients
-void ServerNetwork::broadcastSend(const ServerInputPacket& packet)
-{
-	for (const auto& session : sessions) sendToClient(session.first, packet);
-}
-
-
-/*
-	Serialize data and send to one client.
-*/
-int ServerNetwork::sendToClient(unsigned int client_id, const ServerInputPacket& packet)
-{
-	const auto session = sessions.find(client_id);
-	if (session == sessions.end()) {
-		logger()->error("No socket for client {}", client_id);
-		return 0;
-	}
-	const int sent = NetworkServices::sendMessage(session->second, reinterpret_cast<const char*>(&packet), sizeof(packet));
-	if (sent == SOCKET_ERROR) {
-		logger()->error("Send to client {} failed: {}", client_id, WSAGetLastError());
-		return 0;
-	}
-	return sent;
-}
-
-
-ServerInputPacket createServerPacket(ServerPacketType type, int size, char* data)
-{
-	ServerInputPacket packet{};
-	packet.packetType = type;
-	packet.size = size;
-	memcpy(packet.data, data, size);
-	return packet;
-}
-
-ServerInputPacket ServerNetwork::createCharSelectPacket(char* data, int size)
-{
-	return createServerPacket(CHAR_SELECT_PHASE, size, data);
+void ServerNetwork::broadcastSend(const ServerInputPacket& packet) {
+	for (unsigned id = 0; id < ARENA_SIZE; ++id)
+		if (connected(id)) sendToClient(id, packet);
 }

@@ -23,7 +23,7 @@ void run_server_thread(void *arg)
 
 
 // initialize and run server
-void init_server(int multi=0)
+void init_server(bool background, const string& address = "", const string& service = "", const char* launchClient = nullptr)
 {
 	// parse config
 	ifstream json_file(SERVER_CONF);
@@ -31,8 +31,8 @@ void init_server(int multi=0)
 	auto obj = jsonObjs["server"];
 
 	// get host & port
-	string host = obj["host"];
-	string port = obj["port"];
+	string host = address.empty() ? obj["host"].get<string>() : address;
+	string port = service.empty() ? obj["port"].get<string>() : service;
 
 	// get tick_rate & convert to double
 	string str_tick_rate = obj["tick_rate"];
@@ -41,7 +41,17 @@ void init_server(int multi=0)
 	logger()->info("Launching Killstreak server");
 	server = new ServerGame(host, port, tick_rate);
 
-	if (multi == 0)			// non multi-threaded	
+	if (launchClient) {
+		// Keep the room alive if the hosting player closes just their game window.
+		const string endpoint = host + ":" + port;
+		const auto handle = _spawnl(_P_NOWAIT, launchClient, "CSE125G3.exe", "client", endpoint.c_str(), nullptr);
+		if (handle == -1) {
+			perror("Could not start the host player");
+			exit(EXIT_FAILURE);
+		}
+		CloseHandle(reinterpret_cast<HANDLE>(handle));
+	}
+	if (!background)
 	{
 		server->launch();
 	}
@@ -54,7 +64,7 @@ void init_server(int multi=0)
 
 
 // initialize and run client
-void init_client(ArcheType replay = NONE)
+void init_client(ArcheType replay = NONE, const string& address = "", const string& service = "", bool canRejoin = false)
 {
 
 	// parse config
@@ -63,8 +73,8 @@ void init_client(ArcheType replay = NONE)
 	auto obj = jsonObjs["client"];
 
 	// get host & port
-	string host = obj["host"];
-	string port = obj["port"];
+	string host = address.empty() ? obj["host"].get<string>() : address;
+	string port = service.empty() ? obj["port"].get<string>() : service;
 
 	// get character selection time
 	obj = jsonObjs["game"];
@@ -74,6 +84,7 @@ void init_client(ArcheType replay = NONE)
 	logger()->info("Launching Killstreak client");
 	client = new ClientGame(host, port, char_select_time);
 	client->replayClass = replay;
+	client->canRejoin = canRejoin;
 	client->run();
 
 }
@@ -90,10 +101,32 @@ int main(int argc, char** argv) {
 	}
 
 
-	// NOTE: Once in production can make single config file for both server & client
-	// Can then use 'enabled' to check if we should run server or client. 
-
 	std::string arg = argv[1];
+	if (arg == "host" || arg == "join" || arg == "server" || arg == "client" || arg == "multi") {
+		string endpoint = argc == 3 ? argv[2] : "";
+		if (endpoint.empty() && (arg == "join" || arg == "host")) {
+			cout << (arg == "host" ? "This PC's LAN or VPN IPv4 address" : "Lobby address")
+				<< " (host:port, default port 6666): " << flush;
+			if (!getline(cin, endpoint) || endpoint.empty()) return EX_USAGE;
+		}
+		string host, port;
+		if (!endpoint.empty()) {
+			const auto colon = endpoint.find(':');
+			host = endpoint.substr(0, colon);
+			port = colon == string::npos ? "6666" : endpoint.substr(colon + 1);
+			if (host.empty() || host.size() > 253 || host == "0.0.0.0" ||
+				host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != string::npos ||
+				port.empty() || port.size() > 5 || port.find_first_not_of("0123456789") != string::npos ||
+				stoi(port) < 1 || stoi(port) > 65535) {
+				cerr << "Use an IPv4 address or hostname and a port from 1 to 65535." << endl;
+				return EX_USAGE;
+			}
+		}
+		if (arg == "host" || arg == "multi") init_server(false, host, port, argv[0]);
+		else if (arg == "server") init_server(false, host, port);
+		else init_client(NONE, host, port, arg == "join" && std::getenv("KILLSTREAK_LAUNCHER"));
+		return 0;
+	}
 	ArcheType replay = NONE;
 	if (argc == 3) {
 		const string choice = argv[2];
@@ -104,25 +137,17 @@ int main(int argc, char** argv) {
 		}
 		replay = static_cast<ArcheType>(choice[0] - '0');
 	}
-	if (arg == "server")	  // run the server
-	{
-		init_server();
-	}
-	else if (arg == "client") // run the client
-	{
-		init_client();
-	}
-	else if (arg == "multi" || arg == "local" || arg == "practice" || arg == "spectate")
+	if (arg == "local" || arg == "practice" || arg == "spectate")
 	{
 		if (arg == "local") matchMode = MatchMode::Arena;
 		if (arg == "practice") matchMode = MatchMode::Practice;
 		if (arg == "spectate") matchMode = MatchMode::Spectate;
-		init_server(1);
+		init_server(true);
 		init_client(replay);
 	}
 	else
 	{
-		log->error("Expected server, client, multi, local, practice, or spectate");
+		log->error("Expected host, join, server, client, multi, local, practice, or spectate");
 		return EX_USAGE;
 	}
 

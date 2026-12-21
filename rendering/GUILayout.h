@@ -551,14 +551,15 @@ static bool skill_info_page(struct nk_context *ctx, struct media *media, int wid
 		nk_layout_row_dynamic(ctx, compact ? 36 : 48, 1);
 		nk_label_colored(ctx, castInstructions(game->lobbyClass), NK_TEXT_CENTERED, highlightColor);
 		nk_label(ctx, "Move: right-click / arrows     Help: F1", NK_TEXT_CENTERED);
-		if (isLocalMatch()) {
+		if (seconds == 0) {
 			nk_label(ctx, isArena() ? "5 rounds. Most points wins." : "3 hits per drill", NK_TEXT_CENTERED);
 			const float buttons[] = {0.42f, 0.58f};
 			nk_layout_row(ctx, NK_DYNAMIC, compact ? 48 : 64, 2, buttons);
 			auto back = ctx->style.button;
 			back.normal = nk_style_item_color(tileColor);
 			if (nk_button_label_styled(ctx, &back, "Change class  [Esc]")) game->previewing = false;
-			ready = nk_button_label(ctx, isArena() ? "Enter arena  [Space]" : "Start practice  [Space]");
+			ready = nk_button_label(ctx, !isLocalMatch() ? "Ready up  [Space]" :
+				isArena() ? "Enter arena  [Space]" : "Start practice  [Space]");
 		} else {
 			nk_label(ctx, ("Match starts in " + to_string(seconds) + "s").c_str(), NK_TEXT_CENTERED);
 		}
@@ -690,10 +691,6 @@ kill_layout(struct nk_context *ctx, struct media *media, int width, int height, 
 		nk_end(ctx);
 		nk_style_pop_style_item(ctx);
 	}
-	if (!isLocalMatch()) {
-		ui_leaderboard(ctx, media, leaderBoard, usernames, archetypes);
-		ui_killphase_header(ctx, media, width, height, game->round_number, player, leaderBoard, gStatus);
-	}
 	if (!spectating() && player->isAlive) ui_skills(ctx, media, width, height, player, skill_timers);
 	ui_kill_info(ctx, media, width, height, game, gStatus);
 }
@@ -701,17 +698,90 @@ kill_layout(struct nk_context *ctx, struct media *media, int width, int height, 
 
 
 
+static void roomLayout(nk_context* ctx, media* art, int width, int height, ClientGame* game) {
+	const bool room = game->phase() == LOBBY && !isLocalMatch();
+	const bool lost = game->phase() == LOST;
+	const int w = MIN(660, width-2*inset);
+	const int h = room ? 426 : 186;
+	const int top = room ? MIN(height-h-inset, (height*1.34f-h)/2) : (height-h)/2;
+	set_style(ctx, THEME_RED);
+	ctx->style.window.fixed_background = nk_style_item_image(art->lobby_background);
+	nk_begin(ctx, "Lobby", nk_rect(0,0,width,height), NK_WINDOW_NO_INPUT | NK_WINDOW_BACKGROUND | NK_WINDOW_NO_SCROLLBAR);
+	nk_end(ctx);
+	ctx->style.window.fixed_background = nk_style_item_color(panelColor);
+	if (nk_begin(ctx, "Room", nk_rect((width-w)/2,top,w,h), NK_WINDOW_NO_SCROLLBAR)) {
+		nk_style_set_font(ctx, &art->font_32->handle);
+		nk_layout_row_dynamic(ctx, 46, 1);
+		const char* title = lost ? "Connection lost" : room ? (game->promoted ? "Host left. You're now host." : "Free-for-all lobby") :
+			game->phase() == SHOP_WAIT ? "Ready for the next round" :
+			game->phase() == ROUND_WAIT ? "Round complete" : "Entering arena";
+		nk_label_colored(ctx, title, NK_TEXT_CENTERED, highlightColor);
+		nk_style_set_font(ctx, &art->font_22->handle);
+		nk_layout_row_dynamic(ctx, 34, 1);
+		if (room) {
+			const auto& lobby = game->lobby;
+			const bool host = game->client_id == lobby.host;
+			const bool loopback = game->address.find("127.") == 0 || game->address.find("localhost:") == 0;
+			if (loopback) nk_label(ctx, ("This PC only: " + game->address).c_str(), NK_TEXT_CENTERED);
+			else if (nk_button_label(ctx, (game->address + "   /   Copy address").c_str()))
+				glfwSetClipboardString(glfw.win, game->address.c_str());
+			const float columns[] = {.2f,.32f,.25f,.23f};
+			for (int id=0; id<ARENA_SIZE; ++id) {
+				const auto& slot = lobby.slots[id];
+				const bool ready = slot.type != NONE;
+				nk_layout_row(ctx, NK_DYNAMIC, 46, 4, columns);
+				nk_label_colored(ctx, lobby.host == id ? "Host" : "", NK_TEXT_CENTERED, highlightColor);
+				const string name = ready ? string(slot.name) + (id == game->client_id ? " (you)" : "") :
+					slot.connected ? "Joining" : "Open";
+				nk_label(ctx, name.c_str(), NK_TEXT_LEFT);
+				nk_label(ctx, ready ? classNames[slot.type-MAGE] : "", NK_TEXT_LEFT);
+				nk_label_colored(ctx, ready ? "Ready" : slot.connected ? "Choosing" : "AI fill",
+					NK_TEXT_LEFT, ready ? highlightColor : textColor);
+			}
+			nk_layout_row_dynamic(ctx, 38, 1);
+			nk_label(ctx, game->pending ? "Updating lobby..." : !lobby.canStart() ? "Waiting for class choices" :
+				host ? "Open slots will be filled by AI." : "Waiting for the host to start", NK_TEXT_CENTERED);
+			const float actions[] = {.34f,.29f,.37f};
+			nk_layout_row(ctx, NK_DYNAMIC, 48, 3, actions);
+			auto back = ctx->style.button;
+			back.normal = nk_style_item_color(tileColor);
+			if (nk_button_label_styled(ctx, &back, "Change class  [Esc]")) game->lobbyAction(UNREADY);
+			if (nk_button_label_styled(ctx, &back, "Leave  [L]")) glfwSetWindowShouldClose(glfw.win, true);
+			if (game->canStart()) {
+				if (nk_button_label(ctx, "Start match  [Space]")) game->lobbyAction(START_GAME_INFO);
+			} else nk_label(ctx, host ? "Not ready" : "Host starts", NK_TEXT_CENTERED);
+		} else {
+			const char* recovery = isLocalMatch() ? "Restart the game to play again." :
+				game->lobby.host == game->client_id ? "Start a new lobby with run-local.cmd host." :
+				"Ask the host for a new lobby address.";
+			nk_label(ctx, lost ? recovery : isLocalMatch() ? "Loading..." : "Waiting for the other players", NK_TEXT_CENTERED);
+			if (lost) {
+				nk_layout_row_dynamic(ctx, 48, game->canRejoin ? 2 : 1);
+				if (nk_button_label(ctx, "Close  [Esc]")) glfwSetWindowShouldClose(glfw.win, true);
+				if (game->canRejoin && nk_button_label(ctx, "New address  [Enter]")) {
+					game->exitCode = 45;
+					glfwSetWindowShouldClose(glfw.win, true);
+				}
+			}
+		}
+	}
+	nk_end(ctx);
+	nk_style_set_font(ctx, &glfw.atlas.default_font->handle);
+}
+
 static void lobby_layout(nk_context* ctx, media* art, int width, int height, ClientGame* game) {
+	if (game->phase() != LOBBY || game->inRoom() || (game->pending && isLocalMatch())) {
+		roomLayout(ctx, art, width, height, game);
+		return;
+	}
 	static char name[7] = {};
-	static int selection = 0;
-	static ArcheType taken = NONE;
 	if (game->previewing) {
 		const bool start = skill_info_page(ctx, art, width, height, game, 0) || game->confirmClass;
 		game->confirmClass = false;
 		if (!start || !game->previewing) return;
 		game->previewing = false;
-		selection = game->sendCharacterSelection(name[0] ? name : "Player", game->lobbyClass);
-		if (selection == 1) game->switchPhase();
+		const string fallback = isLocalMatch() ? "Player" : "P" + to_string(game->client_id+1);
+		game->sendCharacterSelection(name[0] ? string(name) : fallback, game->lobbyClass);
 		return;
 	}
 	const char* roles[] = {"Meteor and area damage", "Stealth and speed", "Charge and close combat", "Silence and area control"};
@@ -728,8 +798,8 @@ static void lobby_layout(nk_context* ctx, media* art, int width, int height, Cli
 	nk_style_set_font(ctx, compact ? &art->font_22->handle : &art->font_32->handle);
 	if (nk_begin(ctx, "Choose class", nk_rect((width-w)/2, (height*1.34f-h)/2, w, h), NK_WINDOW_NO_SCROLLBAR)) {
 		nk_layout_row_dynamic(ctx, compact ? 32 : 48, 1);
-		nk_label_colored(ctx, isArena() ? "Free-for-all   /   3 bots" :
-			isPractice() ? "Solo practice   /   Choose a class" : "Multiplayer   /   Choose a class", NK_TEXT_CENTERED, highlightColor);
+		nk_label_colored(ctx, !isLocalMatch() ? "Online   /   Choose a class" :
+			isPractice() ? "Solo practice   /   Choose a class" : "Free-for-all   /   3 bots", NK_TEXT_CENTERED, highlightColor);
 		nk_layout_row_dynamic(ctx, icon + 48, 4);
 		for (int i = 0; i < 4; ++i) {
 			const auto type = static_cast<ArcheType>(MAGE + i);
@@ -740,14 +810,14 @@ static void lobby_layout(nk_context* ctx, media* art, int width, int height, Cli
 			style.border_color = active ? highlightColor : textColor;
 			const auto bounds = nk_widget_bounds(ctx);
 			style.text_alignment = NK_TEXT_ALIGN_CENTERED | NK_TEXT_ALIGN_BOTTOM;
-			const string label = (active ? "> " : "") + string(classNames[i]);
-			if (nk_button_label_styled(ctx, &style, label.c_str())) game->lobbyClass = type;
+			const string label = game->taken(type) ? "Taken" : (active ? "> " : "") + string(classNames[i]);
+			if (nk_button_label_styled(ctx, &style, label.c_str()) && !game->taken(type)) game->lobbyClass = type;
 			auto canvas = nk_window_get_canvas(ctx);
 			nk_draw_image(canvas, nk_rect(bounds.x+(bounds.w-icon)/2, bounds.y+8, icon, icon), &icons[i], textColor);
 		}
 		nk_layout_row_dynamic(ctx, compact ? 28 : 40, 1);
-		if (selection < 0) nk_label(ctx, "Connection lost. Close and restart the game.", NK_TEXT_CENTERED);
-		else if (game->lobbyClass == taken) nk_label(ctx, "Class taken. Choose another class.", NK_TEXT_CENTERED);
+		if (game->pending) nk_label(ctx, "Joining lobby...", NK_TEXT_CENTERED);
+		else if (game->taken(game->lobbyClass)) nk_label(ctx, "Class taken. Choose another class.", NK_TEXT_CENTERED);
 		else nk_label(ctx, roles[game->lobbyClass - MAGE], NK_TEXT_CENTERED);
 		const float fields[] = {0.36f, 0.28f, 0.36f};
 		nk_layout_row(ctx, NK_DYNAMIC, compact ? 36 : 44, 3, fields);
@@ -768,9 +838,8 @@ static void lobby_layout(nk_context* ctx, media* art, int width, int height, Cli
 		const float buttons[] = {0.2f, 0.6f, 0.2f};
 		nk_layout_row(ctx, NK_DYNAMIC, compact ? 44 : 56, 3, buttons);
 		nk_spacing(ctx, 1);
-		if (selection >= 0 && game->lobbyClass != taken) {
-			const string action = isLocalMatch() ? string(classNames[game->lobbyClass - MAGE]) + "  [Enter]" :
-				"Lock in " + string(classNames[game->lobbyClass - MAGE]);
+		if (!game->pending && !game->taken(game->lobbyClass)) {
+			const string action = string(classNames[game->lobbyClass - MAGE]) + "  [Enter]";
 			if (nk_button_label(ctx, action.c_str())) game->confirmClass = true;
 		}
 	}
@@ -778,15 +847,9 @@ static void lobby_layout(nk_context* ctx, media* art, int width, int height, Cli
 	nk_style_set_font(ctx, &glfw.atlas.default_font->handle);
 	if (game->confirmClass) {
 		game->confirmClass = false;
-		if (selection < 0 || game->lobbyClass == taken) return;
-		if (isLocalMatch()) {
-			game->previewing = true;
-			game->editingName = false;
-			return;
-		}
-		selection = game->sendCharacterSelection(name[0] ? name : "Player", game->lobbyClass);
-		if (selection == 0) taken = game->lobbyClass;
-		if (selection == 1) game->switchPhase();
+		if (game->pending || game->taken(game->lobbyClass)) return;
+		game->previewing = true;
+		game->editingName = false;
 	}
 }
 
@@ -1547,7 +1610,7 @@ static void arenaIntermission(nk_context* ctx, media* art, int width, int height
 		const float footer[] = {.48f,.52f};
 		nk_layout_row(ctx,NK_DYNAMIC,54,2,footer);
 		nk_label(ctx, status.currPrepareLayout ? "Tab: results" : "Tab: shop", NK_TEXT_LEFT);
-		if (nk_button_label(ctx, ("Start round " + to_string(game->round_number) + "  [Space]").c_str()))
+		if (nk_button_label(ctx, isLocalMatch() ? ("Start round " + to_string(game->round_number) + "  [Space]").c_str() : "Ready  [Space]"))
 			game->prepareTimer = nanoseconds::zero();
 	}
 	nk_end(ctx);

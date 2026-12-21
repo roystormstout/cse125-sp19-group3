@@ -23,7 +23,7 @@ ClientNetwork::ClientNetwork(PCSTR host, PCSTR serverPort) {
 
 	// set address info
 	ZeroMemory(&hints, sizeof(hints));
-	hints.ai_family = AF_UNSPEC;
+	hints.ai_family = AF_INET;
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_protocol = IPPROTO_TCP; // TCP baby
 
@@ -32,6 +32,7 @@ ClientNetwork::ClientNetwork(PCSTR host, PCSTR serverPort) {
 
 	if (iResult != 0) {
 		log->error("getaddrinfo failed with error: {}", iResult);
+		fprintf(stderr, "Cannot resolve %s. Check the lobby address.\n", host);
 		WSACleanup();
 		exit(1);
 	}
@@ -47,6 +48,7 @@ ClientNetwork::ClientNetwork(PCSTR host, PCSTR serverPort) {
 
 		// Connect to server
 		iResult = connect(ConnectSocket, ptr->ai_addr, (int)(ptr->ai_addrlen));
+		if (iResult == 0) break;
 		if (iResult == SOCKET_ERROR) {
 			log->error("The server is down... did not connect: {}", WSAGetLastError());
 			closesocket(ConnectSocket);
@@ -56,6 +58,7 @@ ClientNetwork::ClientNetwork(PCSTR host, PCSTR serverPort) {
 
 	freeaddrinfo(result);
 	if (ConnectSocket == INVALID_SOCKET) {
+		fprintf(stderr, "Cannot connect to %s:%s. Check the address and that the host is online.\n", host, serverPort);
 		log->error("Unable to connect to server!");
 		WSACleanup();
 		exit(1);
@@ -66,10 +69,7 @@ ClientNetwork::ClientNetwork(PCSTR host, PCSTR serverPort) {
 	log->info("Client connected on {}:{}", host, serverPort);
 
 
-	// TODO: TCP optimization? 
-	// https://www.extrahop.com/company/blog/2016/tcp-nodelay-nagle-quickack-best-practices/
-	char value = 1;
-	setsockopt(ConnectSocket, IPPROTO_TCP, TCP_NODELAY, &value, sizeof(value));
+	NetworkServices::configure(ConnectSocket);
 }
 
 
@@ -81,13 +81,6 @@ void ClientNetwork::closeSocket() {
 	closesocket(ConnectSocket);
 }
 
-
-/*
-	Serialize character selection packet then send to server.
-*/
-int ClientNetwork::sendToServer(const ClientSelectionPacket& packet) {
-	return NetworkServices::sendMessage(ConnectSocket, reinterpret_cast<const char*>(&packet), sizeof(packet));
-}
 
 int ClientNetwork::sendToServer(const ClientInputPacket& packet) {
 	return NetworkServices::sendMessage(ConnectSocket, reinterpret_cast<const char*>(&packet), sizeof(packet));
@@ -103,46 +96,24 @@ int ClientNetwork::sendToServer(const ClientInputPacket& packet) {
 std::unique_ptr<ServerInputPacket> ClientNetwork::receivePacket()
 {
 	auto packet = std::make_unique<ServerInputPacket>();
-	if (receiveData(reinterpret_cast<char*>(packet.get())) != sizeof(*packet)) return nullptr;
+	if (!receiveData(reinterpret_cast<char*>(packet.get()), SERVER_HEADER_BYTES)) return nullptr;
+	if (packet->size < 0 || packet->size > SERVER_TICK_PACKET_SIZE) {
+		logger()->error("Invalid server packet size: {}", packet->size);
+		return nullptr;
+	}
+	if (!receiveData(packet->data, packet->size)) return nullptr;
 	return packet;
 }
 
 
-/* 
-	Receive incoming data from server. Reads until packet size met. 
-	All read data updates receiver buffer passed by reference.
-
-	-- Returns amount of bytes read, 0 for closed connection, 
-	SOCKET_ERROR otherwise. Updates 'recbuf' pointer passed by 
-	reference with data read. 
-*/
-int ClientNetwork::receiveData(char * recvbuf)
+bool ClientNetwork::receiveData(char* recvbuf, int size)
 {
-	auto log = logger();
-
-	SOCKET currentSocket = ConnectSocket;			// get client socket
-	size_t toRead = sizeof(ServerInputPacket);		// amount of data to read
-	char  *curr_bufptr = (char*) recvbuf;			// ptr to output buffer
-
-	while (toRead > 0)								// read entire packet
-	{
-		auto rsz = recv(currentSocket, curr_bufptr, toRead, 0);
-
-		if (rsz == 0) {
-			log->error("Server closed connection");
-			closesocket(ConnectSocket);
-			return rsz;
-		}
-
-		if (rsz <= SOCKET_ERROR) {
-			log->error("recv() failed {}", WSAGetLastError());
-			closesocket(ConnectSocket);
-			return rsz;
-		}
-
-		toRead -= rsz;		 /* Read less next time */
-		curr_bufptr += rsz;  /* Next buffer position to read into */
+	while (size > 0) {
+		const auto bytes = recv(ConnectSocket, recvbuf, size, 0);
+		if (bytes == SOCKET_ERROR) logger()->error("Receive failed: {}", WSAGetLastError());
+		if (bytes <= 0) return false;
+		recvbuf += bytes;
+		size -= bytes;
 	}
-
-	return sizeof(ServerInputPacket);
+	return true;
 }
