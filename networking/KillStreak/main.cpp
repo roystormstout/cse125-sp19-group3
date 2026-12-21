@@ -17,6 +17,17 @@ using namespace std;
 ServerGame * server = nullptr;
 ClientGame * client = nullptr;
 MatchMode matchMode = MatchMode::Network;
+static string menuSignal;
+
+void notifyMenuReady() {
+	if (menuSignal.empty()) return;
+	HANDLE ready = OpenEventA(EVENT_MODIFY_STATE, FALSE, menuSignal.c_str());
+	if (!ready || !SetEvent(ready)) {
+		fprintf(stderr, "Could not notify the startup menu.\n");
+		exit(EXIT_FAILURE);
+	}
+	CloseHandle(ready);
+}
 
 
 // launch initialized server (called by new thread)
@@ -44,6 +55,14 @@ void init_server(bool background, const string& address = "", const string& serv
 
 	logger()->info("Launching Killstreak server");
 	server = new ServerGame(host, port, tick_rate);
+	if (!menuSignal.empty()) {
+		server->stopEvent = OpenEventA(SYNCHRONIZE, FALSE, (menuSignal + "-stop").c_str());
+		if (!server->stopEvent) {
+			fprintf(stderr, "Could not open the menu's session control.\n");
+			exit(EXIT_FAILURE);
+		}
+		notifyMenuReady();
+	}
 
 	if (launchClient) {
 		// Keep the room alive if the hosting player closes just their game window.
@@ -58,6 +77,7 @@ void init_server(bool background, const string& address = "", const string& serv
 	if (!background)
 	{
 		server->launch();
+		if (server->stopEvent) CloseHandle(server->stopEvent);
 	}
 	else					// multi-threaded
 	{
@@ -141,6 +161,10 @@ int main(int argc, char** argv) {
 	if (argc == 1 || (argc == 2 && string(argv[1]) == "menu"))
 		return Window_static::scene->runStartMenu(argv[0]);
 
+	if (argc == 4 && (string(argv[1]) == "server" || string(argv[1]) == "join")) {
+		menuSignal = argv[3];
+		--argc;
+	}
 	if (argc != 2 && argc != 3)
 	{
 		cerr << "Invalid number of arguments" << endl;

@@ -52,6 +52,7 @@ bool ServerGame::sendRoster() {
 bool ServerGame::game_match() {
 	bool hadPlayers = false;
 	for (;;) {
+		if (stopping()) return false;
 		bool changed = false;
 		int startRequest = -1;
 		for (int id = 0; id < clientCount(); ++id) {
@@ -167,7 +168,7 @@ void ServerGame::pollPlayers() {
 		if (network->connected(id)) continue;
 		humans.reset(id);
 		readyClients.reset(id);
-		inputs[id] = {};
+		// A final shop update may have arrived just before the socket closed.
 		if (!isLocalMatch()) {
 			scene->enableBot(id);
 			network->broadcastSend(createServerPacket(BOT_TAKEOVER, sizeof(id), reinterpret_cast<char*>(&id)));
@@ -190,10 +191,11 @@ void ServerGame::launch() {
 	auto lastTime = Clock::now();
 	
 	int current_phase = KILL_PHASE;
+	deadline = chrono::steady_clock::now() + chrono::seconds(combatSeconds(round_number));
 
 	log->info("Server is about to enter game loop!");
 	// GAME LOOP
-	while (current_phase != END_GAME_PHASE) {
+	while (current_phase != END_GAME_PHASE && !stopping()) {
 		auto now = Clock::now();
 		dsec ds = now - lastTime;
 		nanoseconds duration = chrono::duration_cast<nanoseconds>(ds);
@@ -203,6 +205,7 @@ void ServerGame::launch() {
 		if (delta < 1) Sleep(1);
 		while (delta >= 1 && current_phase != END_GAME_PHASE) {
 			delta--;
+			if (stopping()) return;
 			pollPlayers();
 			if (humans.none()) return;
 			current_phase = current_phase == KILL_PHASE ? updateKillPhase() : updatePreparePhase();
@@ -263,18 +266,22 @@ int ServerGame::updateKillPhase() {
 	scene->soundsToPlay.clear();
 	scene->feedback = CombatFeedback{};
 
-	// Freeze combat on the first timeout, but count each human client only once.
+	// Online clients display the clock; only the server ends combat.
 	for (unsigned id = 0; id < GAME_SIZE; ++id) {
 		auto& packets = inputs[id];
+		if (!humans[id]) {
+			packets = {};
+			continue;
+		}
 		while (!packets.empty()) {
 			const auto& packet = packets.front();
-			if (packet.inputType == END_KILL_PHASE) readyClients.set(id);
-			else if (readyClients.none()) handleClientInputPacket(packet, id);
+			if (packet.inputType == END_KILL_PHASE) {
+				if (isLocalMatch()) readyClients.set(id);
+			} else if (readyClients.none()) handleClientInputPacket(packet, id);
 			packets.pop();
 		}
 	}
-	if (readyClients.any()) {
-		if (readyClients != humans) return KILL_PHASE;
+	if (isLocalMatch() ? readyClients == humans : chrono::steady_clock::now() >= deadline) {
 		readyClients.reset();
 		if (!isPractice() && round_number > 1)
 			calculateRoundInvestment(leaderBoard->getRoundWinner(selected_characters));
@@ -285,6 +292,7 @@ int ServerGame::updateKillPhase() {
 		}
 		++round_number;
 		network->broadcastSend(createStartPrepPhasePacket());
+		deadline = chrono::steady_clock::now() + chrono::seconds(PREPHASE_TIME);
 		return PREP_PHASE;
 	}
 
@@ -349,38 +357,49 @@ int ServerGame::updatePreparePhase() {
 		while (!packets.empty() && !readyClients.test(id)) {
 			const auto packet = packets.front();
 			packets.pop();
-			if (packet.inputType != END_PREP_PHASE) continue;
-			auto& player = scene->scenePlayers.at(id);
-			const auto expectedSize = 3 * sizeof(int) + sizeof(ArcheType) +
-				(player.availableSkills.size() + 1) * sizeof(unsigned int);
-			int skillCount;
-			memcpy(&skillCount, packet.data + sizeof(int), sizeof(skillCount));
-			if (packet.size != expectedSize || skillCount != player.availableSkills.size()) {
+			if (packet.inputType != END_PREP_PHASE && packet.inputType != SHOP_UPDATE) continue;
+			if (packet.size != sizeof(ShopState)) {
 				log->error("Unexpected shop packet for player {}", id);
 				continue;
 			}
-			auto& metadata = *playerMetadatas->at(id);
-			memcpy(&metadata.gold, packet.data, sizeof(int));
-			const char* data = packet.data + 2 * sizeof(int);
-			for (auto& skill : player.availableSkills) {
-				memcpy(&skill.level, data, sizeof(skill.level));
-				metadata.skillLevels.at(skill.skill_id) = skill.level;
-				data += sizeof(skill.level);
+			ShopState update;
+			memcpy(&update, packet.data, sizeof(update));
+			if (update.round != round_number) continue;
+			if (update.gold < 0 || update.stake < 0 ||
+				(update.stake && (update.pick < MAGE || update.pick > KING)) ||
+				any_of(begin(update.levels), end(update.levels), [](unsigned level) { return level < 1 || level > 3; })) {
+				log->warn("Invalid shop selection for player {}", id);
+				continue;
 			}
-			memcpy(&player.amount_invested, data, sizeof(int));
-			data += sizeof(int);
-			memcpy(&player.player_invested_in, data, sizeof(ArcheType));
-			data += sizeof(ArcheType);
-			unsigned int purchasedPoints;
-			memcpy(&purchasedPoints, data, sizeof(purchasedPoints));
-			leaderBoard->currPoints[id] += purchasedPoints;
-			readyClients.set(id);
+			shop[id] = update;
+			if (packet.inputType == END_PREP_PHASE && humans[id]) readyClients.set(id);
 		}
 	}
-	if (readyClients != humans) return PREP_PHASE;
+	if (readyClients != humans && (isLocalMatch() || chrono::steady_clock::now() < deadline)) return PREP_PHASE;
+	// Commit only the latest snapshot once, including purchases made before a timeout or disconnect.
+	for (int id = 0; id < GAME_SIZE; ++id) {
+		auto& metadata = *playerMetadatas->at(id);
+		auto& player = scene->scenePlayers.at(id);
+		const auto& order = shop[id];
+		metadata.gold = order.gold;
+		for (size_t i = 0; i < player.availableSkills.size(); ++i) {
+			auto& skill = player.availableSkills[i];
+			metadata.skillLevels.at(skill.skill_id) = skill.level = order.levels[i];
+		}
+		player.amount_invested = order.stake;
+		player.player_invested_in = order.pick;
+		leaderBoard->currPoints[id] += order.purchasedPoints;
+	}
 	readyClients.reset();
 	resetValuesPreKillPhase();
-	network->broadcastSend(createStartKillPhasePacket());
+	auto start = createStartKillPhasePacket();
+	start.size += sizeof(ShopState);
+	for (int id = 0; id < GAME_SIZE; ++id) {
+		if (!humans[id]) continue;
+		memcpy(start.data + start.size - sizeof(ShopState), &shop[id], sizeof(ShopState));
+		network->sendToClient(id, start);
+	}
+	deadline = chrono::steady_clock::now() + chrono::seconds(combatSeconds(round_number));
 	return KILL_PHASE;
 }
 
@@ -572,6 +591,12 @@ ServerInputPacket ServerGame::createStartPrepPhasePacket()
 			}
 		}
 		int curr_gold = player_meta->gold;
+		auto& order = shop[client_id];
+		order = ShopState{};
+		order.round = round_number;
+		order.gold = curr_gold;
+		const auto& skills = scene->scenePlayers.at(client_id).availableSkills;
+		for (size_t i = 0; i < skills.size(); ++i) order.levels[i] = skills[i].level;
 		memcpy(bufPtr, &curr_gold, sizeof(int));
 		sgSize += sizeof(int);
 		bufPtr += sizeof(int);

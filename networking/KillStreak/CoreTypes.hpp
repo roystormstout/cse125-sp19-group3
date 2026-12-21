@@ -39,6 +39,10 @@ inline int clientCount() { return isLocalMatch() ? 1 : ARENA_SIZE; }
 #define TOTAL_ROUNDS			5			// total rounds to be played in game
 #define TIMER_COUNTDOWN         10          // when the countdown tick sound should start playing
 
+inline int combatSeconds(int round) {
+	return KILLPHASE_TIME + (round == TOTAL_ROUNDS ? 30 : 0);
+}
+
 #define BASE_GOLD		 5		// gold given at start of each round
 #define GOLD			 5		// gold awarded per kill
 #define GOLD_MULTIPLIER  3		// number of kills in killstreak before next bonus
@@ -52,12 +56,12 @@ constexpr float METEOR_RADIUS = 4.0f;
 constexpr float HILL_LEFT = 55, HILL_TOP = 10, HILL_RIGHT = 110, HILL_BOTTOM = 50;
 
 typedef enum {INIT_CONN, CHAR_SELECT, MOVEMENT, SKILL, RESPAWN,
-				END_KILL_PHASE, END_PREP_PHASE, START_GAME_INFO, STOP_MOVING, UNREADY } InputType;
+				END_KILL_PHASE, END_PREP_PHASE, START_GAME_INFO, STOP_MOVING, UNREADY, SHOP_UPDATE } InputType;
 
 typedef enum { WELCOME, INIT_SCENE, UPDATE_SCENE_GRAPH, 
 				CHAR_SELECT_PHASE, START_PREP_PHASE, START_KILL_PHASE, 
 				START_END_GAME_PHASE, GAME_INFO_PHASE, ROOM_STATE, ROOM_FULL, WRONG_VERSION,
-				CLASS_TAKEN, BOT_TAKEOVER } ServerPacketType;
+				CLASS_TAKEN, BOT_TAKEOVER, MATCH_RUNNING } ServerPacketType;
 
 typedef enum { HUMAN, MAGE, ASSASSIN, WARRIOR, KING, NONE } ArcheType;
 
@@ -72,7 +76,20 @@ struct CombatFeedback {
 	int casts[ARENA_SIZE] = {-1, -1, -1, -1};
 };
 
-constexpr int PROTOCOL_VERSION = 2;
+constexpr int PROTOCOL_VERSION = 3;
+enum LaunchResult {
+	LOBBY_UNREACHABLE = 50, LOBBY_FULL, LOBBY_INCOMPATIBLE, LOBBY_STARTED, LOBBY_TIMEOUT, LOBBY_UNKNOWN
+};
+
+struct ShopState {
+	int round = 0;
+	int gold = 0;
+	unsigned levels[4]{};
+	int stake = 0;
+	ArcheType pick = NONE;
+	unsigned purchasedPoints = 0;
+};
+static_assert(sizeof(ShopState) <= END_PHASE_PACKET_SIZE, "Shop update exceeds packet capacity");
 constexpr int USERNAME_BYTES = 16;
 struct LobbySlot {
 	bool connected = false;

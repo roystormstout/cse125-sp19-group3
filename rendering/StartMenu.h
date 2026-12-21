@@ -1,12 +1,17 @@
 #pragma once
 
 struct StartMenu {
-	enum Page { Home, Multiplayer, Host, Join, Controls };
+	enum Page { Home, Multiplayer, Host, Join, Controls, EndSession };
 	Page page = Home;
 	int selected = 0;
 	bool confirm = false;
 	bool focusAddress = false;
 	bool quit = false;
+	bool hostingSession = false;
+	bool endSession = false;
+	bool quitAfterEnd = false;
+	bool connecting = false;
+	bool cancel = false;
 	char hostAddress[64]{};
 	char joinAddress[260]{};
 	const char* error = nullptr;
@@ -14,6 +19,26 @@ struct StartMenu {
 
 	bool addressPage() const { return page == Host || page == Join; }
 	char* address() { return page == Host ? hostAddress : joinAddress; }
+
+	void requestQuit() {
+		if (hostingSession) {
+			quitAfterEnd = true;
+			open(EndSession);
+		} else quit = true;
+	}
+
+	void launchFailed(int result) {
+		open(page, selected);
+		switch (result) {
+		case LOBBY_FULL: error = "Lobby full. Ask for an open seat."; break;
+		case LOBBY_STARTED: error = "Match in progress. Join the next lobby."; break;
+		case LOBBY_INCOMPATIBLE: error = "Version mismatch. Use the host's build."; break;
+		case LOBBY_UNKNOWN: error = "Host not found. Check the name or IP."; break;
+		case LOBBY_UNREACHABLE: error = "Can't reach host. Check the LAN or VPN."; break;
+		case LOBBY_TIMEOUT: error = "No reply. Check the host and port."; break;
+		default: error = page == Host ? "Can't host. Check the local IP and port." : "Can't start. Check the console.";
+		}
+	}
 
 	void open(Page next, int row = 0) {
 		if (next == Host && page != Host && !hostAddress[0])
@@ -28,15 +53,19 @@ struct StartMenu {
 
 	void back() {
 		if (addressPage()) open(Multiplayer, page == Host ? 0 : 1);
-		else if (page == Home) quit = true;
+		else if (page == Home) requestQuit();
 		else open(Home, page == Controls ? 4 : 0);
 	}
 
 	void key(int key) {
+		if (connecting) {
+			if (key == GLFW_KEY_ESCAPE) cancel = true;
+			return;
+		}
 		if (key == GLFW_KEY_ESCAPE) { back(); return; }
 		if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) confirm = true;
 		if (addressPage()) return;
-		const int count = page == Home ? 6 : page == Multiplayer ? 3 : 1;
+		const int count = page == Home ? (hostingSession ? 7 : 6) : page == Multiplayer ? 3 : page == EndSession ? 2 : 1;
 		if (key == GLFW_KEY_UP || key == GLFW_KEY_LEFT) selected = (selected+count-1)%count;
 		if (key == GLFW_KEY_DOWN || key == GLFW_KEY_RIGHT || key == GLFW_KEY_TAB) selected = (selected+1)%count;
 	}
@@ -49,7 +78,8 @@ struct StartMenu {
 		ctx->style.window.fixed_background = nk_style_item_color(panelColor);
 		const bool compact = width < 680 || height < 660;
 		const int w = MIN(width-2*inset, 690);
-		const int h = MIN(height-2*inset, (compact ? 306 : 374) - (page == Multiplayer ? 48 : 0));
+		const bool sessionRow = page == Home && hostingSession;
+		const int h = MIN(height-2*inset, (compact ? 306 : 374) - (page == Multiplayer ? 48 : 0) + (sessionRow ? 42 : 0));
 		const int top = MIN(height-h-inset, (height*1.34f-h)/2);
 		const auto* title = compact ? &art->font_22->handle : &art->font_32->handle;
 		const auto* body = compact ? &art->font_18->handle : &art->font_22->handle;
@@ -84,7 +114,18 @@ struct StartMenu {
 				return click || (active && confirm);
 			};
 
-			if (page == Home) {
+			if (connecting) {
+				label(page == Host ? "Starting lobby..." : "Connecting...", true);
+				label(address());
+				nk_layout_row_dynamic(ctx, row*.85f, 1);
+				if (button(0, "Cancel  [Esc]")) cancel = true;
+			} else if (page == EndSession) {
+				label("End session?", true);
+				label("This disconnects the remaining players.");
+				nk_layout_row_dynamic(ctx, row, 1);
+				if (button(0, "Keep running  [Esc]")) back();
+				else if (button(1, quitAfterEnd ? "End session and quit" : "End session")) endSession = true;
+			} else if (page == Home) {
 				label("Choose a mode", true);
 				nk_layout_row_dynamic(ctx, row, 1);
 				if (button(0, "Local multiplayer", &art->warrior, "Host or join a LAN game")) open(Multiplayer);
@@ -93,12 +134,24 @@ struct StartMenu {
 				nk_layout_row_dynamic(ctx, row*.8f, 3);
 				if (button(3, "Spectate")) mode = "spectate";
 				if (button(4, "Controls")) open(Controls);
-				if (button(5, "Quit")) quit = true;
-				label(error ? error : "Arrows: move     Enter: select");
+				if (button(5, "Quit")) requestQuit();
+				if (sessionRow) {
+					label(error ? error : "Lobby still running");
+					nk_layout_row_dynamic(ctx, row*.65f, 1);
+					if (button(6, "End session")) {
+						quitAfterEnd = false;
+						open(EndSession);
+					}
+				} else label(error ? error : "Arrows: move     Enter: select");
 			} else if (page == Multiplayer) {
 				label("Local multiplayer", true);
 				nk_layout_row_dynamic(ctx, row, 1);
-				if (button(0, "Host", &art->king, "Create a lobby on this PC")) open(Host);
+				if (hostingSession) {
+					if (button(0, "End session", &art->king, "Lobby still running on this PC")) {
+						quitAfterEnd = false;
+						open(EndSession);
+					}
+				} else if (button(0, "Host", &art->king, "Create a lobby on this PC")) open(Host);
 				if (button(1, "Join", &art->warrior, "Use a friend's address")) open(Join);
 				if (button(2, "Back  [Esc]")) back();
 				label("Use the same LAN or private VPN.");
@@ -109,7 +162,7 @@ struct StartMenu {
 				label("Left-click or Enter: cast");
 				label("Esc: cancel aim    F1: help");
 				label("Tab: scores or shop");
-				label("Space: ready up");
+				label("Space: ready / start as host");
 				nk_layout_row_dynamic(ctx, row*.8f, 1);
 				if (button(0, "Back  [Esc]")) back();
 			} else {
@@ -126,10 +179,11 @@ struct StartMenu {
 					hosting ? sizeof(hostAddress) : sizeof(joinAddress), nk_filter_ascii);
 				if (before != address()) error = nullptr;
 				label(error ? error : "Example: 192.168.1.20:6666");
-				label(hosting ? "Keep the server console open." : "Default port: 6666");
+				label(hosting ? "You can leave without ending the session." :
+					strchr(address(), ':') ? "Use the port shared by the host." : "Default port: 6666");
 				nk_layout_row_dynamic(ctx, row*.85f, 2);
 				if (button(-1, "Back  [Esc]")) back();
-				else if (button(0, hosting ? "Host  [Enter]" : "Join  [Enter]")) {
+				else if (button(0, error ? "Retry  [Enter]" : hosting ? "Host  [Enter]" : "Join  [Enter]")) {
 					string host, port;
 					if (parseLobbyAddress(address(), host, port)) mode = hosting ? "host" : "join";
 					else {

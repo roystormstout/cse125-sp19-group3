@@ -409,6 +409,122 @@ GLFWwindow* ClientScene::create_window()
 	return window;
 }
 
+// The launcher owns the server separately from the local player. Only the
+// pre-game handshake is cancellable; a running server receives a stop signal.
+class MenuSession {
+	const char* executable;
+	const string program;
+	const string signal = "Local\\KillstreakMenu-" + to_string(GetCurrentProcessId());
+	HANDLE ready = CreateEventA(nullptr, FALSE, FALSE, signal.c_str());
+	HANDLE stop = CreateEventA(nullptr, TRUE, FALSE, (signal + "-stop").c_str());
+	HANDLE server = nullptr;
+	HANDLE player = nullptr;
+
+	HANDLE launch(const char* mode, const char* address) {
+		ResetEvent(ready);
+		const auto child = _spawnl(_P_NOWAIT, executable, program.c_str(), mode, address, signal.c_str(), nullptr);
+		if (child != -1) return reinterpret_cast<HANDLE>(child);
+		perror("Cannot launch multiplayer");
+		return nullptr;
+	}
+
+	static int finish(HANDLE& child) {
+		DWORD code;
+		const int result = GetExitCodeProcess(child, &code) ? int(code) : EXIT_FAILURE;
+		CloseHandle(child);
+		child = nullptr;
+		return result;
+	}
+
+	void stopServer() {
+		if (!server) return;
+		SetEvent(stop);
+		WaitForSingleObject(server, INFINITE);
+		finish(server);
+	}
+
+public:
+	explicit MenuSession(const char* path) : executable(path), program(string("\"") + path + "\"") {}
+	~MenuSession() {
+		stopServer();
+		if (ready) CloseHandle(ready);
+		if (stop) CloseHandle(stop);
+	}
+
+	void start(StartMenu& menu) {
+		menu.mode = nullptr;
+		menu.cancel = false;
+		if (ready && stop) {
+			if (menu.page == StartMenu::Host) {
+				ResetEvent(stop);
+				server = launch("server", menu.address());
+			} else player = launch("join", menu.address());
+		}
+		menu.connecting = menu.page == StartMenu::Host ? server != nullptr : player != nullptr;
+		if (!menu.connecting) menu.launchFailed(EXIT_FAILURE);
+	}
+
+	void poll(StartMenu& menu, GLFWwindow* window) {
+		if (menu.endSession) {
+			stopServer();
+			menu.endSession = false;
+			menu.quit = menu.quitAfterEnd;
+			menu.open(StartMenu::Home);
+		}
+		if (server && WaitForSingleObject(server, 0) == WAIT_OBJECT_0) {
+			const int status = finish(server);
+			if (menu.connecting && menu.page == StartMenu::Host && !player) {
+				menu.connecting = false;
+				menu.launchFailed(status);
+			}
+		}
+		if (menu.hostingSession && !server &&
+			(menu.page == StartMenu::EndSession || (menu.page == StartMenu::Home && menu.selected == 6)))
+			menu.open(StartMenu::Home);
+		menu.hostingSession = server != nullptr;
+		if (!menu.connecting) return;
+		if (menu.cancel) {
+			if (player) {
+				// This handle is only the connector spawned by this menu, never the server.
+				if (WaitForSingleObject(player, 0) == WAIT_TIMEOUT && !TerminateProcess(player, ERROR_CANCELLED)) {
+					logger()->error("Could not cancel the connection: {}", GetLastError());
+					menu.cancel = false;
+					return;
+				}
+				WaitForSingleObject(player, INFINITE);
+				finish(player);
+			}
+			if (menu.page == StartMenu::Host) stopServer();
+			menu.connecting = false;
+			menu.open(menu.page);
+			return;
+		}
+		if (WaitForSingleObject(ready, 0) == WAIT_OBJECT_0) {
+			if (!player) {
+				player = launch("join", menu.address());
+				if (!player) {
+					stopServer();
+					menu.connecting = false;
+					menu.launchFailed(EXIT_FAILURE);
+				}
+				return;
+			}
+			menu.connecting = false;
+			glfwHideWindow(window);
+			while (WaitForSingleObject(player, 50) == WAIT_TIMEOUT) glfwPollEvents();
+			glfwShowWindow(window);
+		}
+		if (player && WaitForSingleObject(player, 0) == WAIT_OBJECT_0) {
+			const int status = finish(player);
+			if (menu.connecting && menu.page == StartMenu::Host) stopServer();
+			menu.connecting = false;
+			if (status == EXIT_SUCCESS) menu.open(StartMenu::Home);
+			else if (status == 45) menu.open(StartMenu::Join);
+			else menu.launchFailed(status);
+		}
+	}
+};
+
 int ClientScene::runStartMenu(const char* executable) {
 	auto* menuWindow = create_window();
 	if (!menuWindow) return EXIT_FAILURE;
@@ -417,16 +533,24 @@ int ClientScene::runStartMenu(const char* executable) {
 	_putenv_s("KILLSTREAK_LAUNCHER", "menu");
 	const string program = string("\"") + executable + "\"";
 	StartMenu menu;
+	MenuSession session(executable);
 	glfwSetWindowUserPointer(menuWindow, &menu);
 	glfwSetCharCallback(menuWindow, Window_static::text_callback);
 	glfwSetKeyCallback(menuWindow, [](GLFWwindow* win, int key, int, int action, int) {
 		if (action == GLFW_PRESS) static_cast<StartMenu*>(glfwGetWindowUserPointer(win))->key(key);
 	});
-	while (!menu.quit && !glfwWindowShouldClose(menuWindow)) {
+	while (!menu.quit) {
 		glfwPollEvents();
+		if (glfwWindowShouldClose(menuWindow)) {
+			glfwSetWindowShouldClose(menuWindow, false);
+			if (menu.connecting) menu.cancel = true;
+			else menu.requestQuit();
+		}
+		session.poll(menu, menuWindow);
+		if (menu.quit) break;
 		glfwGetWindowSize(menuWindow, &width, &height);
 		if (width <= 0 || height <= 0) {
-			glfwWaitEvents();
+			Sleep(50);
 			continue;
 		}
 		glViewport(0, 0, width, height);
@@ -436,13 +560,17 @@ int ClientScene::runStartMenu(const char* executable) {
 		nk_glfw3_render(NK_ANTI_ALIASING_OFF, MAX_VERTEX_BUFFER, MAX_ELEMENT_BUFFER);
 		glfwSwapBuffers(menuWindow);
 		if (!menu.mode || menu.quit || glfwWindowShouldClose(menuWindow)) continue;
+		if (menu.addressPage()) {
+			session.start(menu);
+			continue;
+		}
 
 		// Keep each match's sockets, player state and OpenGL resources in its own process.
 		glfwHideWindow(menuWindow);
 		string replay;
 		int result;
 		do {
-			const char* argument = menu.addressPage() ? menu.address() : replay.empty() ? nullptr : replay.c_str();
+			const char* argument = replay.empty() ? nullptr : replay.c_str();
 			const auto child = _spawnl(_P_NOWAIT, executable, program.c_str(), menu.mode, argument, nullptr);
 			if (child == -1) {
 				perror("Cannot start match");
@@ -456,12 +584,8 @@ int ClientScene::runStartMenu(const char* executable) {
 			CloseHandle(process);
 			if (result >= 40 && result <= 44) replay = result == 40 ? "" : to_string(result-40);
 		} while (result >= 40 && result <= 44);
-		if (result == 0) menu.open(StartMenu::Home, menu.addressPage() ? 0 : menu.selected);
-		else {
-			menu.open(menu.page, menu.selected);
-			if (result != 45) menu.error = menu.page == StartMenu::Host ? "Can't host here. Check the IP and port." :
-				menu.page == StartMenu::Join ? "Can't join. Check the lobby and address." : "Can't start. Check the console.";
-		}
+		if (result == 0) menu.open(StartMenu::Home, menu.selected);
+		else menu.launchFailed(result);
 		glfwShowWindow(menuWindow);
 	}
 	nk_glfw3_shutdown();
@@ -642,7 +766,10 @@ void ClientScene::renderPreparePhase(GLFWwindow* window) {
 	/* Input */
 	glfwPollEvents();
 	nk_glfw3_new_frame();
+	const int before = player.gold;
 	prepare_layout(ctx, &media, ClientScene::width, ClientScene::height, &this->player, leaderBoard,usernames, archetypes,game, guiStatuses);
+	if (!isLocalMatch() && game->currPhase == PREPARE && player.gold != before)
+		game->sendShop(false);
 
 
 	nk_glfw3_render(NK_ANTI_ALIASING_OFF, MAX_VERTEX_BUFFER, MAX_ELEMENT_BUFFER);
@@ -1619,6 +1746,13 @@ vector<int> ClientScene::getInvestmentInfo() {
 void ClientScene::clearInvestmentInfo() {
 	player.amount_invested = 0;
 	player.player_invested_in = NONE;
+}
+
+void ClientScene::applyShop(const ShopState& order) {
+	player.gold = order.gold;
+	for (size_t i = 0; i < player.availableSkills.size(); ++i)
+		player.availableSkills[i].level = order.levels[i];
+	clearInvestmentInfo();
 }
 
 void ClientScene::updatePlayerGold(int curr_gold)

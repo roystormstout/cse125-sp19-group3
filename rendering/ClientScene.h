@@ -82,6 +82,7 @@ public:
 	void setRoundNumber(int curr_round);
 	int getPlayerGold();
 	void updatePlayerGold(int curr_gold);
+	void applyShop(const ShopState& order);
 	vector<Skill> getPlayerSkills();
 	vector<string> getUsernames();
 	void resetGUIStatus();

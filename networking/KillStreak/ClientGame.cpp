@@ -159,6 +159,7 @@ int ClientGame::join_game()
 	{
 		log->error("Failure sending packet, only sent {} of {} bytes", iResult, sizeof(ClientInputPacket));
 		fprintf(stderr, "Could not contact the lobby at %s.\n", address.c_str());
+		exitCode = LOBBY_UNREACHABLE;
 		return 0;
 	}
 
@@ -173,14 +174,17 @@ int ClientGame::join_game()
 	{
 		log->error("Error receiving servers initialization packet");
 		fprintf(stderr, "No lobby response from %s. Check the address and game version.\n", address.c_str());
+		exitCode = LOBBY_TIMEOUT;
 		return 0;
 	}
 
-	if (packet->packetType == ROOM_FULL) {
-		fprintf(stderr, "Lobby full or match already started. Join the next match.\n");
+	if (packet->packetType == ROOM_FULL || packet->packetType == MATCH_RUNNING) {
+		exitCode = packet->packetType == ROOM_FULL ? LOBBY_FULL : LOBBY_STARTED;
+		fprintf(stderr, "%s\n", exitCode == LOBBY_FULL ? "Lobby full." : "Match already started.");
 		return 0;
 	}
 	if (packet->packetType != WELCOME || packet->size != sizeof(client_id)) {
+		exitCode = LOBBY_INCOMPATIBLE;
 		fprintf(stderr, "Incompatible lobby. Use the same game build as the host.\n");
 		return 0;
 	}
@@ -218,6 +222,7 @@ void ClientGame::endKillPhase()
 }
 
 void ClientGame::finishRound(ServerInputPacket& packet) {
+	if (!isLocalMatch()) Window_static::playTimeup();
 	const bool finished = packet.packetType == START_END_GAME_PHASE;
 	const int completedRound = round_number;
 	char* data = packet.data;
@@ -252,85 +257,35 @@ void ClientGame::finishRound(ServerInputPacket& packet) {
 }
 
 
-/*
-	Switch from prep phase to kill phase...
-*/
-void ClientGame::endPrepPhase()
-{
-
-	logger()->debug("Sending prep phase over request to server!");
-
-	ClientInputPacket endPrepPacket{};
-	unsigned int sgSize = 0;
-	char buf[END_PHASE_PACKET_SIZE] = { 0 };
-
-	char* headPtr = buf; // point to start of buffer
-	char* bufPtr = buf;	 // follow next open space of buffer 
-
-	// serialize clients gold (from scenePlayer)
-	int curr_gold = Window_static::getPlayerGold();
-	memcpy(bufPtr, &curr_gold, sizeof(int));
-	bufPtr += sizeof(int);
-	sgSize += sizeof(int);
-
-	// get skills for player 
-	vector<Skill> curr_skills = Window_static::getPlayerSkills();
-
-	// serialize number of skills
-	int skill_sz = curr_skills.size();
-	memcpy(bufPtr, &skill_sz, sizeof(int));
-	bufPtr += sizeof(int);
-	sgSize += sizeof(int);
-
-	// serialize all skill levels 
-	for (int i = 0; i < skill_sz; i++)
-	{
-		unsigned int cur_level = curr_skills[i].level;
-		memcpy(bufPtr, &cur_level, sizeof(unsigned int));
-		bufPtr += sizeof(unsigned int);
-		sgSize += sizeof(int);
-	}
-
-	// serialize investment
-	vector<int> investment = Window_static::getInvestmentInfo();
-	previousStake = investment[0];
-	previousPick = static_cast<ArcheType>(investment[1]);
-
-	// serialize amount invested
-	memcpy(bufPtr, &investment[0], sizeof(int));
-	bufPtr += sizeof(int);
-	sgSize += sizeof(int);
-
-	// serialize player bet on
-	memcpy(bufPtr, &investment[1], sizeof(ArcheType));
-	bufPtr += sizeof(ArcheType);
-	sgSize += sizeof(ArcheType);
-	Window_static::clearInvestmentInfo();
-
-	// serialize cheating
-	memcpy(bufPtr, &cheatingPoints, sizeof(unsigned int));
-	bufPtr += sizeof(unsigned int);
-	sgSize += sizeof(int);
-	cheatingPoints = 0;
-
-	// create packet; copy all serialized data into packet.data & send to server
-	endPrepPacket.inputType = END_PREP_PHASE;
-	endPrepPacket.size = sgSize;
-	endPrepPacket.skill_id = 0;
-	endPrepPacket.finalLocation = NULL_POINT;
-	memcpy(endPrepPacket.data, headPtr, sgSize); 
-
-	int iResult = network->sendToServer(endPrepPacket);
-	if (iResult != sizeof(endPrepPacket))
-	{
-		connectionLost();
-		return;
-	}
-	currPhase = SHOP_WAIT;
+void ClientGame::sendShop(bool ready) {
+	ShopState order;
+	order.round = round_number;
+	order.gold = Window_static::getPlayerGold();
+	const auto skills = Window_static::getPlayerSkills();
+	for (size_t i = 0; i < skills.size(); ++i) order.levels[i] = skills[i].level;
+	const auto investment = Window_static::getInvestmentInfo();
+	order.stake = investment[0];
+	order.pick = static_cast<ArcheType>(investment[1]);
+	order.purchasedPoints = cheatingPoints;
+	auto packet = createClientInputPacket(ready ? END_PREP_PHASE : SHOP_UPDATE, NULL_POINT, 0);
+	packet.size = sizeof(order);
+	memcpy(packet.data, &order, sizeof(order));
+	if (network->sendToServer(packet) != sizeof(packet)) connectionLost();
+	else if (ready) currPhase = SHOP_WAIT;
 }
 
 void ClientGame::beginRound(ServerInputPacket& packet) {
-	Serialization::deserializeLeaderBoard(packet.data, leaderBoard, killstreak_data);
+	const auto size = Serialization::deserializeLeaderBoard(packet.data, leaderBoard, killstreak_data);
+	if (packet.size != size + sizeof(ShopState)) {
+		connectionLost();
+		return;
+	}
+	ShopState accepted;
+	memcpy(&accepted, packet.data + size, sizeof(accepted));
+	Window_static::scene->applyShop(accepted);
+	previousStake = accepted.stake;
+	previousPick = accepted.pick;
+	cheatingPoints = 0;
 
 	// reset scene 
 	Window_static::scene->resetPreKillPhase();
@@ -343,7 +298,7 @@ void ClientGame::beginRound(ServerInputPacket& packet) {
 		Window_static::playKillPhaseBGM();
 	}
 	currPhase = KILL;
-	prepareTimer = chrono::seconds(KILLPHASE_TIME + (round_number == TOTAL_ROUNDS ? 30 : 0));
+	prepareTimer = chrono::seconds(combatSeconds(round_number));
 }
 
 
@@ -374,7 +329,7 @@ int ClientGame::switchPhase() {
 		case KILL: endKillPhase(); break;
 
 		// prepare phase over --> request to start kill phase
-		case PREPARE: endPrepPhase(); break;
+		case PREPARE: sendShop(true); break;
 
 		// TODO: End game scene
 		case FINAL: 
@@ -403,9 +358,10 @@ void ClientGame::run() {
 	{
 		log->error("Closing connection");
 		network->closeSocket();
-		exit(EXIT_FAILURE);
+		exit(exitCode ? exitCode : EXIT_FAILURE);
 	}
 
+	notifyMenuReady();
 	// Create the GLFW window
 	window = Window_static::create_window();
 	if (!window) exit(EXIT_FAILURE);

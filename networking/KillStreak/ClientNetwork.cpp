@@ -18,7 +18,7 @@ ClientNetwork::ClientNetwork(PCSTR host, PCSTR serverPort) {
 
 	if (iResult != 0) {
 		log->error("WSAStartup failed with error: {}", iResult);
-		exit(1);
+		exit(EXIT_FAILURE);
 	}
 
 	// set address info
@@ -34,7 +34,7 @@ ClientNetwork::ClientNetwork(PCSTR host, PCSTR serverPort) {
 		log->error("getaddrinfo failed with error: {}", iResult);
 		fprintf(stderr, "Cannot resolve %s. Check the lobby address.\n", host);
 		WSACleanup();
-		exit(1);
+		exit(LOBBY_UNKNOWN);
 	}
 
 	// Attempt to connect to an address until one succeeds
@@ -43,7 +43,7 @@ ClientNetwork::ClientNetwork(PCSTR host, PCSTR serverPort) {
 		if (ConnectSocket == INVALID_SOCKET) {
 			log->error("socket failed with error: {}", WSAGetLastError());
 			WSACleanup();
-			exit(1);
+			exit(LOBBY_UNREACHABLE);
 		}
 
 		// Connect to server
@@ -61,7 +61,7 @@ ClientNetwork::ClientNetwork(PCSTR host, PCSTR serverPort) {
 		fprintf(stderr, "Cannot connect to %s:%s. Check the address and that the host is online.\n", host, serverPort);
 		log->error("Unable to connect to server!");
 		WSACleanup();
-		exit(1);
+		exit(LOBBY_UNREACHABLE);
 	}
 
 	// TODO: Should client block until connection is accepted? 

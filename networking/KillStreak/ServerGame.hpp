@@ -27,13 +27,17 @@ public:
 	int updatePreparePhase();
 
 	int round_number = 1;
+	HANDLE stopEvent = nullptr;
 
 protected:
+	bool stopping() const { return stopEvent && WaitForSingleObject(stopEvent, 0) == WAIT_OBJECT_0; }
 	double tick_rate;
 
 	LobbyState lobby;
 	bitset<ARENA_SIZE> humans;
 	bitset<ARENA_SIZE> readyClients;
+	std::chrono::steady_clock::time_point deadline;
+	ShopState shop[ARENA_SIZE];
 	bool sendRoster();
 	void pollPlayers();
 	ClientInputQueue inputs[ARENA_SIZE];

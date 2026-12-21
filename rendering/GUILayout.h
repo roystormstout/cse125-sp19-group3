@@ -505,7 +505,7 @@ static void ui_kill_timer(nk_context* ctx, media* art, ClientGame* game) {
 	nk_draw_text(canvas, box, timer, count, font, clear, nk_rgb(6,8,15));
 	box.y -= 2;
 	nk_draw_text(canvas, box, timer, count, font, clear, seconds <= TIMER_COUNTDOWN ? highlightColor : textColor);
-	if (!seconds) game->switchPhase();
+	if (!seconds && isLocalMatch()) game->switchPhase();
 }
 
 static bool skill_info_page(struct nk_context *ctx, struct media *media, int width, int height, ClientGame * game, int seconds) {

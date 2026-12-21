@@ -55,7 +55,7 @@ public:
 	void sendCharacterSelection(const string& username, ArcheType character);
 	int switchPhase();
 	void endKillPhase();
-	void endPrepPhase();
+	void sendShop(bool ready);
 	void finishRound(ServerInputPacket& packet);
 	void beginRound(ServerInputPacket& packet);
 

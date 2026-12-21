@@ -63,7 +63,7 @@ void ServerNetwork::acceptPending(bool lobbyOpen) {
 		}
 	}
 	ServerInputPacket full{};
-	full.packetType = ROOM_FULL;
+	full.packetType = lobbyOpen ? ROOM_FULL : MATCH_RUNNING;
 	// Read the join request before closing so Winsock delivers the rejection rather than a reset.
 	const DWORD timeout = 250;
 	setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
