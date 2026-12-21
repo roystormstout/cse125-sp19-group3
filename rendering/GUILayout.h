@@ -833,7 +833,7 @@ static void lobby_layout(nk_context* ctx, media* art, int width, int height, Cli
 		nk_label(ctx, "Optional", NK_TEXT_LEFT);
 		nk_style_set_font(ctx, &art->font_22->handle);
 		nk_layout_row_dynamic(ctx, compact ? 32 : 40, 1);
-		nk_label(ctx, "Arrows: class     Tab: name", NK_TEXT_CENTERED);
+		nk_label(ctx, "Arrows: class     Tab: name     Esc: back", NK_TEXT_CENTERED);
 		nk_style_set_font(ctx, compact ? &art->font_22->handle : &art->font_32->handle);
 		const float buttons[] = {0.2f, 0.6f, 0.2f};
 		nk_layout_row(ctx, NK_DYNAMIC, compact ? 44 : 56, 3, buttons);

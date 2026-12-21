@@ -12,4 +12,8 @@
 #include "ClientGame.h"
 #include "ServerGame.hpp"
 
+void setup_opengl_settings();
+bool parseLobbyAddress(const std::string& endpoint, std::string& host, std::string& port);
+std::string suggestedHostAddress();
+
 #endif

@@ -12,7 +12,9 @@ if not defined MSBUILD (
 
 :play
 if exist "..\x64\Release\libgallium_wgl.dll" set "GALLIUM_DRIVER=llvmpipe"
-set "MODE=local"
+set "MODE=menu"
+if /i "%~1"=="local" set "MODE=local"
+if /i "%~1"=="solo" set "MODE=local"
 if /i "%~1"=="practice" set "MODE=practice"
 if /i "%~1"=="spectate" set "MODE=spectate"
 if /i "%~1"=="host" set "MODE=host"

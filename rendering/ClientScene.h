@@ -59,6 +59,7 @@ public:
 	//void playerInit(const ScenePlayer &player);
 	void clean_up();
 	GLFWwindow * create_window();
+	int runStartMenu(const char* executable);
 	void resize_callback(GLFWwindow* window, int width, int height);
 	void idle_callback();
 	void text_input(GLFWwindow *win, unsigned int codepoint);

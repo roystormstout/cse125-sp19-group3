@@ -2,6 +2,8 @@
 #include "nlohmann\json.hpp"
 #include "GUILayout.h"
 #include "CombatEffects.h"
+#include "../networking/KillStreak/main.h"
+#include "StartMenu.h"
 #include <cstdlib>
 #include <fstream>
 
@@ -405,6 +407,67 @@ GLFWwindow* ClientScene::create_window()
 	// Set the viewport size. This is the only matrix that OpenGL maintains for us in modern OpenGL!
 	glViewport(0, 0, width, height);
 	return window;
+}
+
+int ClientScene::runStartMenu(const char* executable) {
+	auto* menuWindow = create_window();
+	if (!menuWindow) return EXIT_FAILURE;
+	setup_opengl_settings();
+	initialize_UI(menuWindow);
+	_putenv_s("KILLSTREAK_LAUNCHER", "menu");
+	const string program = string("\"") + executable + "\"";
+	StartMenu menu;
+	glfwSetWindowUserPointer(menuWindow, &menu);
+	glfwSetCharCallback(menuWindow, Window_static::text_callback);
+	glfwSetKeyCallback(menuWindow, [](GLFWwindow* win, int key, int, int action, int) {
+		if (action == GLFW_PRESS) static_cast<StartMenu*>(glfwGetWindowUserPointer(win))->key(key);
+	});
+	while (!menu.quit && !glfwWindowShouldClose(menuWindow)) {
+		glfwPollEvents();
+		glfwGetWindowSize(menuWindow, &width, &height);
+		if (width <= 0 || height <= 0) {
+			glfwWaitEvents();
+			continue;
+		}
+		glViewport(0, 0, width, height);
+		glClear(GL_COLOR_BUFFER_BIT);
+		nk_glfw3_new_frame();
+		menu.draw(ctx, &media, width, height);
+		nk_glfw3_render(NK_ANTI_ALIASING_OFF, MAX_VERTEX_BUFFER, MAX_ELEMENT_BUFFER);
+		glfwSwapBuffers(menuWindow);
+		if (!menu.mode || menu.quit || glfwWindowShouldClose(menuWindow)) continue;
+
+		// Keep each match's sockets, player state and OpenGL resources in its own process.
+		glfwHideWindow(menuWindow);
+		string replay;
+		int result;
+		do {
+			const char* argument = menu.addressPage() ? menu.address() : replay.empty() ? nullptr : replay.c_str();
+			const auto child = _spawnl(_P_NOWAIT, executable, program.c_str(), menu.mode, argument, nullptr);
+			if (child == -1) {
+				perror("Cannot start match");
+				result = EXIT_FAILURE;
+				break;
+			}
+			const auto process = reinterpret_cast<HANDLE>(child);
+			while (WaitForSingleObject(process, 50) == WAIT_TIMEOUT) glfwPollEvents();
+			DWORD code;
+			result = GetExitCodeProcess(process, &code) ? int(code) : EXIT_FAILURE;
+			CloseHandle(process);
+			if (result >= 40 && result <= 44) replay = result == 40 ? "" : to_string(result-40);
+		} while (result >= 40 && result <= 44);
+		if (result == 0) menu.open(StartMenu::Home, menu.addressPage() ? 0 : menu.selected);
+		else {
+			menu.open(menu.page, menu.selected);
+			if (result != 45) menu.error = menu.page == StartMenu::Host ? "Can't host here. Check the IP and port." :
+				menu.page == StartMenu::Join ? "Can't join. Check the lobby and address." : "Can't start. Check the console.";
+		}
+		glfwShowWindow(menuWindow);
+	}
+	nk_glfw3_shutdown();
+	glfwDestroyWindow(menuWindow);
+	glfwTerminate();
+	return EXIT_SUCCESS;
 }
 
 void ClientScene::updateTimers(nanoseconds timePassed) {
@@ -890,6 +953,7 @@ void ClientScene::key_callback(GLFWwindow* window, int key, int scancode, int ac
 			if (key == GLFW_KEY_SPACE) game->confirmClass = true;
 			return;
 		}
+		if (key == GLFW_KEY_ESCAPE && !game->editingName) glfwSetWindowShouldClose(window, true);
 		if (key == GLFW_KEY_TAB) game->toggleNameFocus = true;
 		if (key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) game->confirmClass = true;
 		if (!game->editingName && (key == GLFW_KEY_LEFT || key == GLFW_KEY_RIGHT)) {

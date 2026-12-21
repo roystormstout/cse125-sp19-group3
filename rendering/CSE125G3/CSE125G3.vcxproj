@@ -46,6 +46,7 @@
     <ClInclude Include="..\SceneProjectile.h" />
     <ClInclude Include="..\Serialization.h" />
     <ClInclude Include="..\ServerScene.h" />
+    <ClInclude Include="..\StartMenu.h" />
     <ClInclude Include="..\shader.h" />
     <ClInclude Include="..\stb_image.h" />
     <ClInclude Include="..\Transform.h" />
@@ -152,7 +153,7 @@
     <AssimpSdk>$(SolutionDir)packages\assimp-4.1.0\app</AssimpSdk>
     <AssimpLibraryDir Condition="Exists('$(AssimpSdk)\lib\x64\assimp-vc140-mt.lib')">$(AssimpSdk)\lib\x64</AssimpLibraryDir>
     <AssimpRuntimeDir Condition="Exists('$(AssimpSdk)\bin\x64\assimp-vc140-mt.dll')">$(AssimpSdk)\bin\x64</AssimpRuntimeDir>
-    <LocalDebuggerCommandArguments>local</LocalDebuggerCommandArguments>
+    <LocalDebuggerCommandArguments>menu</LocalDebuggerCommandArguments>
     <LocalDebuggerWorkingDirectory>$(ProjectDir)</LocalDebuggerWorkingDirectory>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">

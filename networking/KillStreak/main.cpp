@@ -1,8 +1,12 @@
 #include "main.h"
+#include "../../rendering/ClientScene.h"
 #include "nlohmann\json.hpp"
 #include <stdlib.h>
 #include <fstream>
 #include <string>
+#include <iphlpapi.h>
+
+#pragma comment(lib, "Iphlpapi.lib")
 
 #define SERVER_CONF "../../networking/KillStreak/server_config.json"
 #define CLIENT_CONF "../../networking/KillStreak/client_config.json"
@@ -90,9 +94,52 @@ void init_client(ArcheType replay = NONE, const string& address = "", const stri
 }
 
 
+string suggestedHostAddress() {
+	// Suggest a private adapter only. The player can override it before hosting.
+	ULONG bytes = 15 * 1024;
+	vector<unsigned char> buffer(bytes);
+	for (;;) {
+		auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
+		const auto status = GetAdaptersAddresses(AF_INET,
+			GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
+			nullptr, adapters, &bytes);
+		if (status == ERROR_BUFFER_OVERFLOW) {
+			buffer.resize(bytes);
+			continue;
+		}
+		if (status != NO_ERROR) {
+			logger()->warn("Cannot suggest a local address: {}", status);
+			return {};
+		}
+		for (auto* adapter = adapters; adapter; adapter = adapter->Next) {
+			if (adapter->OperStatus != IfOperStatusUp) continue;
+			for (auto* entry = adapter->FirstUnicastAddress; entry; entry = entry->Next) {
+				const auto& ip = reinterpret_cast<const sockaddr_in*>(entry->Address.lpSockaddr)->sin_addr.S_un.S_un_b;
+				if (ip.s_b1 == 10 || (ip.s_b1 == 172 && ip.s_b2 >= 16 && ip.s_b2 <= 31) ||
+					(ip.s_b1 == 192 && ip.s_b2 == 168) || (ip.s_b1 == 100 && ip.s_b2 >= 64 && ip.s_b2 <= 127))
+					return to_string(ip.s_b1) + "." + to_string(ip.s_b2) + "." + to_string(ip.s_b3) + "." + to_string(ip.s_b4);
+			}
+		}
+		return {};
+	}
+}
+
+bool parseLobbyAddress(const string& endpoint, string& host, string& port) {
+	const auto colon = endpoint.find(':');
+	host = endpoint.substr(0, colon);
+	port = colon == string::npos ? "6666" : endpoint.substr(colon + 1);
+	return !host.empty() && host.size() <= 253 && host != "0.0.0.0" &&
+		host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == string::npos &&
+		!port.empty() && port.size() <= 5 && port.find_first_not_of("0123456789") == string::npos &&
+		stoi(port) > 0 && stoi(port) <= 65535;
+}
+
 int main(int argc, char** argv) {
 	initLogging();
 	auto log = logger();
+
+	if (argc == 1 || (argc == 2 && string(argv[1]) == "menu"))
+		return Window_static::scene->runStartMenu(argv[0]);
 
 	if (argc != 2 && argc != 3)
 	{
@@ -110,17 +157,9 @@ int main(int argc, char** argv) {
 			if (!getline(cin, endpoint) || endpoint.empty()) return EX_USAGE;
 		}
 		string host, port;
-		if (!endpoint.empty()) {
-			const auto colon = endpoint.find(':');
-			host = endpoint.substr(0, colon);
-			port = colon == string::npos ? "6666" : endpoint.substr(colon + 1);
-			if (host.empty() || host.size() > 253 || host == "0.0.0.0" ||
-				host.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != string::npos ||
-				port.empty() || port.size() > 5 || port.find_first_not_of("0123456789") != string::npos ||
-				stoi(port) < 1 || stoi(port) > 65535) {
-				cerr << "Use an IPv4 address or hostname and a port from 1 to 65535." << endl;
-				return EX_USAGE;
-			}
+		if (!endpoint.empty() && !parseLobbyAddress(endpoint, host, port)) {
+			cerr << "Use an IPv4 address or hostname and a port from 1 to 65535." << endl;
+			return EX_USAGE;
 		}
 		if (arg == "host" || arg == "multi") init_server(false, host, port, argv[0]);
 		else if (arg == "server") init_server(false, host, port);

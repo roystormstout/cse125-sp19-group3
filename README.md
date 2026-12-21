@@ -6,10 +6,11 @@ A four-player arena brawler. Upgrade skills and bet on rivals between rounds. Th
 
 ## Play on Windows (x64)
 
-Double-click `run-local.cmd` to face three AI rivals. Choose a class, press **Enter** for the skill guide, then **Space** to start.
+Double-click `run-local.cmd` and choose **Local multiplayer**, **Solo** (three AI rivals), or **Practice**. Use the mouse or arrow keys and **Enter**. **Esc** goes back.
 
-| PowerShell | Mode |
+| PowerShell shortcut | Mode |
 | --- | --- |
+| `.\run-local.cmd solo` | Solo free-for-all |
 | `.\run-local.cmd spectate` | Watch four AI fighters |
 | `.\run-local.cmd practice` | Solo training |
 
@@ -19,8 +20,8 @@ Double-click `run-local.cmd` to face three AI rivals. Choose a class, press **En
 
 Use the same build on a trusted LAN or private VPN. The game uses TCP port `6666` by default. Don't expose the server directly to the public internet.
 
-1. **Host:** Run `.\run-local.cmd host` and enter your PC's LAN or VPN IPv4 address. Keep the server console open. Copy the address from the lobby.
-2. **Friends:** Run `.\run-local.cmd join` and enter the shared address, for example `192.168.1.20:6666`.
+1. **Local multiplayer > Host:** Confirm your PC's LAN or VPN IPv4 address. Keep the server console open. Copy the address from the lobby.
+2. **Local multiplayer > Join:** Enter the shared address, for example `192.168.1.20:6666`.
 3. Choose a class, press **Enter**, then **Space** to ready up. Once everyone is ready, the host presses **Space** again. AI fills open seats.
 
 Leaving the lobby frees your class and transfers leadership if needed. Leaving a match hands your fighter to AI for the rest of the match. Closing the server ends the session.
