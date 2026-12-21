@@ -14,6 +14,10 @@ class ServerNetwork {
 		ULONGLONG accepted = 0;
 	};
 	Connection peers[ARENA_SIZE];
+	Connection pendingRejections[ARENA_SIZE];
+	static bool readFrame(Connection& peer);
+	static void closeConnection(Connection& peer);
+	void rejectPending(bool lobbyOpen);
 	SOCKET listener = INVALID_SOCKET;
 public:
 	ServerNetwork(PCSTR host, PCSTR port);
